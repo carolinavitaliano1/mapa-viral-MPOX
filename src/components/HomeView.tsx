@@ -139,24 +139,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
       icon: BarChart3,
     },
     {
-      id: 'trilha',
-      index: '05.',
-      meta: 'Infográfico Interativo · 5 passos · Da detecção à alta',
-      title: 'Trilha de Cuidado no SUS',
-      description:
-        'Ilustração interativa do fluxo completo de atendimento gratuito no SUS (UBS/UPA, coleta de PCR, notificação, isolamento e tratamento) com pontos pulsantes e galeria por etapa.',
-      cta: 'Abrir Trilha de Cuidado',
-      accentColor: 'text-[#0052A3]',
-      icon: ShieldCheck,
-    },
-    {
       id: 'prevencao',
-      index: '06.',
-      meta: 'Fiocruz · Ministério da Saúde · ANVISA',
+      index: '05.',
+      meta: 'Trilha Interativa · Fiocruz · Ministério da Saúde · ANVISA',
       title: 'Prevenção & SUS',
       description:
-        'Linha de cuidado em 4 etapas no SUS, protocolos de biossegurança em farmácias e UBS, coleta de swab para diagnóstico qPCR, manejo sintomático seguro e educação em saúde sem estigma.',
-      cta: 'Consultar Protocolos SUS',
+        'Trilha de Cuidado interativa no SUS em 5 passos (da detecção à alta), protocolos de biossegurança em farmácias e UBS, diagnóstico qPCR gratuito e educação em saúde sem estigma.',
+      cta: 'Abrir Prevenção & SUS',
       accentColor: 'text-[#B45309]',
       icon: ShieldCheck,
     },

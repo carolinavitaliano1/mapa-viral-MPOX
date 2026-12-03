@@ -2,12 +2,17 @@ import React, { useState } from 'react';
 import { GraduationCap, ShieldCheck } from 'lucide-react';
 import { SUS_WORKFLOW_STAGES } from '../data/mpoxTimeline';
 import { ClassroomPostDraft } from '../utils/googleClassroomApi';
+import { CareTrailView } from './CareTrailView';
 
 interface PreventionViewProps {
+  isOwner: boolean;
   onShareToClassroom?: (draft: ClassroomPostDraft) => void;
 }
 
-export const PreventionView: React.FC<PreventionViewProps> = ({ onShareToClassroom }) => {
+export const PreventionView: React.FC<PreventionViewProps> = ({
+  isOwner,
+  onShareToClassroom,
+}) => {
   const [activeStageIdx, setActiveStageIdx] = useState(0);
   const currentStage = SUS_WORKFLOW_STAGES[activeStageIdx];
 
@@ -19,7 +24,7 @@ export const PreventionView: React.FC<PreventionViewProps> = ({ onShareToClassro
           Prevenção no Trabalho & SUS · Educação em Saúde Sem Estigma
         </p>
         <h1 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#0F172A] sm:text-4xl">
-          Biossegurança, Fluxo Assistencial no SUS e Atuação Farmacêutica
+          Trilha de Cuidado, Biossegurança e Atuação Farmacêutica no SUS
         </h1>
         <p className="mt-3 text-base leading-relaxed text-[#334155]">
           Diretrizes baseadas em evidências da Fiocruz, Ministério da Saúde e ANVISA para proteção
@@ -28,14 +33,17 @@ export const PreventionView: React.FC<PreventionViewProps> = ({ onShareToClassro
         </p>
       </header>
 
-      {/* Section 1: Interactive 4-Stage SUS Clinical & Laboratory Workflow */}
+      {/* Section 1: Interactive Trilha de Cuidado no SUS (Original PNG + 5 Pulsing Steps) */}
+      <CareTrailView isOwner={isOwner} embedded />
+
+      {/* Section 2: Technical 4-Stage SUS Clinical & Laboratory Protocol */}
       <section className="mt-10 rounded-xl border border-[#CBD5E1] bg-white p-6">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-display text-lg font-semibold text-[#0F172A]">
-            Linha de Cuidado e Vigilância no SUS
+            Detalhamento Técnico e Condutas no SUS
           </h2>
           <span className="text-xs text-[#475569]">
-            Selecione cada etapa para consultar condutas recomendadas
+            Selecione cada etapa para consultar condutas recomendadas à equipe de saúde
           </span>
         </div>
 

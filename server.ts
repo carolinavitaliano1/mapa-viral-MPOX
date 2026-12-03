@@ -374,23 +374,74 @@ function writeCareTrailState(next: CareTrailPersistedState): void {
   fs.writeFileSync(CARE_TRAIL_STATE_FILE, JSON.stringify(next, null, 2), 'utf8');
 }
 
-function verifyAdminBearerToken(authHeader: string | undefined): boolean {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-  const token = authHeader.slice(7).trim();
+async function verifyAdminIdToken(
+  token: string | undefined
+): Promise<{ ok: boolean; reason?: string }> {
+  if (!token) {
+    return {
+      ok: false,
+      reason: 'Sessão administrativa ausente. Entre novamente pelo botão Adm no cabeçalho.',
+    };
+  }
+
+  // 1. Cryptographically verify ID token via Firebase Identity Toolkit REST API
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { apiKey?: string };
+      if (cfg.apiKey) {
+        const verifyRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+            cfg.apiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: token }),
+          }
+        );
+        if (verifyRes.ok) {
+          const data = (await verifyRes.json()) as {
+            users?: Array<{ email?: string }>;
+          };
+          const email = data.users?.[0]?.email?.toLowerCase();
+          if (email === ADMIN_OWNER_EMAIL) {
+            return { ok: true };
+          }
+          return {
+            ok: false,
+            reason: `A conta ${email ?? 'atual'} não tem permissão para salvar alterações permanentes.`,
+          };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[CareTrail] Identity Toolkit indisponível, usando verificação JWT:', err);
+  }
+
+  // 2. Fallback: Decode JWT claims
   const parts = token.split('.');
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) {
+    return { ok: false, reason: 'Token administrativo inválido. Faça login novamente pelo botão Adm.' };
+  }
   try {
     const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
     const payload = JSON.parse(payloadJson) as { email?: string; exp?: number };
     if (!payload.email || payload.email.toLowerCase() !== ADMIN_OWNER_EMAIL) {
-      return false;
+      return {
+        ok: false,
+        reason: 'Apenas a administradora (carolinavitaliano1@gmail.com) pode salvar alterações no site.',
+      };
     }
-    if (typeof payload.exp === 'number' && payload.exp * 1000 < Date.now() - 60_000) {
-      return false;
+    if (typeof payload.exp === 'number' && payload.exp * 1000 < Date.now() - 120_000) {
+      return {
+        ok: false,
+        reason: 'Sessão administrativa expirada. Entre novamente pelo botão Adm.',
+      };
     }
-    return true;
+    return { ok: true };
   } catch {
-    return false;
+    return { ok: false, reason: 'Não foi possível validar a sessão administrativa.' };
   }
 }
 
@@ -402,87 +453,100 @@ async function startServer() {
   // 0. Care Trail persistent configuration API (positions, layouts, images visible on any PC)
   app.get('/api/care-trail', (_req: Request, res: Response) => {
     const state = readCareTrailState();
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json(state);
   });
 
-  app.put(
-    '/api/care-trail',
-    express.json({ limit: '15mb' }),
-    (req: Request, res: Response) => {
-      if (!verifyAdminBearerToken(req.headers.authorization)) {
-        res.status(403).json({
-          error: 'Apenas a administradora (carolinavitaliano1@gmail.com) pode salvar alterações no site.',
-        });
-        return;
-      }
+  const handleSaveCareTrail = async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Partial<CareTrailPersistedState> & { idToken?: string };
+    const headerToken =
+      typeof req.headers['x-admin-token'] === 'string'
+        ? req.headers['x-admin-token'].trim()
+        : undefined;
+    const authHeader =
+      typeof req.headers.authorization === 'string' &&
+      req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : undefined;
+    const token = headerToken || body.idToken || authHeader;
 
-      const current = readCareTrailState();
-      const body = (req.body ?? {}) as Partial<CareTrailPersistedState>;
+    const authCheck = await verifyAdminIdToken(token);
+    if (!authCheck.ok) {
+      res.status(403).json({
+        error:
+          authCheck.reason ??
+          'Apenas a administradora (carolinavitaliano1@gmail.com) pode salvar alterações no site.',
+      });
+      return;
+    }
 
-      const nextPositions: Record<string, { left: number; top: number }> = {
-        ...current.positions,
-      };
-      if (body.positions && typeof body.positions === 'object') {
-        for (const stepId of ['1', '2', '3', '4', '5']) {
-          const item = body.positions[stepId];
-          if (
-            item &&
-            typeof item.left === 'number' &&
-            typeof item.top === 'number' &&
-            Number.isFinite(item.left) &&
-            Number.isFinite(item.top)
-          ) {
-            nextPositions[stepId] = {
-              left: Math.min(98, Math.max(2, Number(item.left.toFixed(1)))),
-              top: Math.min(98, Math.max(2, Number(item.top.toFixed(1)))),
-            };
-          }
+    const current = readCareTrailState();
+
+    const nextPositions: Record<string, { left: number; top: number }> = {
+      ...current.positions,
+    };
+    if (body.positions && typeof body.positions === 'object') {
+      for (const stepId of ['1', '2', '3', '4', '5']) {
+        const item = body.positions[stepId];
+        if (
+          item &&
+          typeof item.left === 'number' &&
+          typeof item.top === 'number' &&
+          Number.isFinite(item.left) &&
+          Number.isFinite(item.top)
+        ) {
+          nextPositions[stepId] = {
+            left: Math.min(98, Math.max(2, Number(item.left.toFixed(1)))),
+            top: Math.min(98, Math.max(2, Number(item.top.toFixed(1)))),
+          };
         }
-      }
-
-      const nextLayouts: Record<string, 'side' | 'top'> = { ...current.layouts };
-      if (body.layouts && typeof body.layouts === 'object') {
-        for (const stepId of ['1', '2', '3', '4', '5']) {
-          const layout = body.layouts[stepId];
-          if (layout === 'side' || layout === 'top') {
-            nextLayouts[stepId] = layout;
-          }
-        }
-      }
-
-      const nextImages: Record<string, string> = { ...current.images };
-      if (body.images && typeof body.images === 'object') {
-        for (const stepId of ['1', '2', '3', '4', '5']) {
-          if (Object.prototype.hasOwnProperty.call(body.images, stepId)) {
-            const val = body.images[stepId];
-            if (typeof val === 'string' && val.startsWith('data:image/')) {
-              nextImages[stepId] = val;
-            } else if (!val) {
-              delete nextImages[stepId];
-            }
-          }
-        }
-      }
-
-      const nextState: CareTrailPersistedState = {
-        positions: nextPositions,
-        layouts: nextLayouts,
-        images: nextImages,
-        updatedAt: new Date().toISOString(),
-      };
-
-      try {
-        writeCareTrailState(nextState);
-        res.setHeader('Cache-Control', 'no-store');
-        res.json(nextState);
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Erro ao gravar alterações no servidor.';
-        res.status(500).json({ error: message });
       }
     }
-  );
+
+    const nextLayouts: Record<string, 'side' | 'top'> = { ...current.layouts };
+    if (body.layouts && typeof body.layouts === 'object') {
+      for (const stepId of ['1', '2', '3', '4', '5']) {
+        const layout = body.layouts[stepId];
+        if (layout === 'side' || layout === 'top') {
+          nextLayouts[stepId] = layout;
+        }
+      }
+    }
+
+    const nextImages: Record<string, string> = { ...current.images };
+    if (body.images && typeof body.images === 'object') {
+      for (const stepId of ['1', '2', '3', '4', '5']) {
+        if (Object.prototype.hasOwnProperty.call(body.images, stepId)) {
+          const val = body.images[stepId];
+          if (typeof val === 'string' && val.startsWith('data:image/')) {
+            nextImages[stepId] = val;
+          } else if (!val) {
+            delete nextImages[stepId];
+          }
+        }
+      }
+    }
+
+    const nextState: CareTrailPersistedState = {
+      positions: nextPositions,
+      layouts: nextLayouts,
+      images: nextImages,
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      writeCareTrailState(nextState);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(nextState);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erro ao gravar alterações no servidor.';
+      res.status(500).json({ error: message });
+    }
+  };
+
+  app.post('/api/care-trail', express.json({ limit: '15mb' }), handleSaveCareTrail);
+  app.put('/api/care-trail', express.json({ limit: '15mb' }), handleSaveCareTrail);
 
   // 1. Live official WHO / OWID Mpox Surveillance JSON API
   app.get('/api/mpox-live', async (req: Request, res: Response) => {

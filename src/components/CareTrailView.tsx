@@ -40,6 +40,7 @@ export interface StepCoords {
 
 interface CareTrailViewProps {
   isOwner: boolean;
+  embedded?: boolean;
 }
 
 interface ServerCareTrailState {
@@ -167,7 +168,7 @@ function optimizeImageForStorage(file: File): Promise<string> {
   });
 }
 
-export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
+export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner, embedded = false }) => {
   // Button positions in %
   const [positions, setPositions] = useState<Record<number, StepCoords>>(() => {
     const defaults = getDefaultPositions();
@@ -237,11 +238,16 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
     return initial;
   });
 
+  // Snapshot of the last permanently saved positions (used to detect unsaved changes / cancel)
+  const [savedPositions, setSavedPositions] = useState<Record<number, StepCoords>>(() => positions);
+
   // Admin adjustment mode state (only allowed when isOwner is true)
   const [adjustMode, setAdjustMode] = useState(false);
   const [stepToAdjust, setStepToAdjust] = useState<number>(1);
+  const [hasUnsavedPositions, setHasUnsavedPositions] = useState(false);
   const [savingToServer, setSavingToServer] = useState(false);
   const [positionSaveNotice, setPositionSaveNotice] = useState<string | null>(null);
+  const [positionSaveError, setPositionSaveError] = useState<string | null>(null);
   const imageContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Active modal step
@@ -267,7 +273,8 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
     let cancelled = false;
     const loadServerState = async () => {
       try {
-        const res = await fetch('/api/care-trail', {
+        const res = await fetch(`/api/care-trail?t=${Date.now()}`, {
+          cache: 'no-store',
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) return;
@@ -290,6 +297,8 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
             }
           }
           setPositions(nextPos);
+          setSavedPositions(nextPos);
+          setHasUnsavedPositions(false);
           try {
             window.localStorage.setItem(STORAGE_POSITIONS_KEY, JSON.stringify(nextPos));
           } catch {
@@ -339,22 +348,29 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
     };
   }, []);
 
-  // Helper to push state updates to the server so all PCs see them
+  // Helper to push state updates to the server via POST + X-Admin-Token (proxy-safe)
   const syncStateToServer = useCallback(
     async (payload: {
       positions?: Record<number, StepCoords>;
       layouts?: Record<number, StepImageLayout>;
       images?: Record<string, string>;
-    }): Promise<boolean> => {
-      if (!isOwner) return false;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwner) {
+        return { ok: false, error: 'Entre como Adm para salvar alterações.' };
+      }
       setSavingToServer(true);
       try {
-        const token = await getAdminIdToken();
+        const token = await getAdminIdToken(false);
         if (!token) {
-          throw new Error('Sessão administrativa expirada. Entre novamente pelo botão Adm.');
+          return {
+            ok: false,
+            error: 'Sessão administrativa expirada. Entre novamente pelo botão Adm no cabeçalho.',
+          };
         }
 
-        const body: Record<string, unknown> = {};
+        const body: Record<string, unknown> = {
+          idToken: token,
+        };
         if (payload.positions) {
           const posMap: Record<string, StepCoords> = {};
           for (const [k, v] of Object.entries(payload.positions)) {
@@ -374,21 +390,32 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
         }
 
         const res = await fetch('/api/care-trail', {
-          method: 'PUT',
+          method: 'POST',
+          cache: 'no-store',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            'X-Admin-Token': token,
           },
           body: JSON.stringify(body),
         });
+
         if (!res.ok) {
           const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(errPayload.error ?? 'Erro ao salvar alterações no servidor.');
+          return {
+            ok: false,
+            error: errPayload.error ?? `Erro HTTP ${res.status} ao salvar no servidor.`,
+          };
         }
-        return true;
+
+        return { ok: true };
       } catch (err) {
-        console.error(err);
-        return false;
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Falha de conexão ao salvar alterações no servidor.',
+        };
       } finally {
         setSavingToServer(false);
       }
@@ -415,19 +442,44 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeStepId]);
 
-  const persistPositions = (next: Record<number, StepCoords>) => {
+  const updateDraftPositions = (next: Record<number, StepCoords>) => {
     setPositions(next);
+    setHasUnsavedPositions(true);
     setPositionSaveNotice(null);
-    try {
-      window.localStorage.setItem(STORAGE_POSITIONS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage restrictions
-    }
-    void syncStateToServer({ positions: next }).then((ok) => {
-      if (ok) {
-        setPositionSaveNotice('Posições salvas no site para todos os computadores.');
+    setPositionSaveError(null);
+  };
+
+  const handleSavePositionsPermanently = async () => {
+    if (!isOwner) return;
+    setPositionSaveNotice(null);
+    setPositionSaveError(null);
+
+    const result = await syncStateToServer({ positions });
+    if (result.ok) {
+      setSavedPositions(positions);
+      setHasUnsavedPositions(false);
+      try {
+        window.localStorage.setItem(STORAGE_POSITIONS_KEY, JSON.stringify(positions));
+      } catch {
+        // ignore
       }
-    });
+      setPositionSaveNotice(
+        'Posições salvas permanentemente no site! Agora só mudam se você editar e salvar novamente.'
+      );
+      setAdjustMode(false);
+    } else {
+      setPositionSaveError(
+        result.error ?? 'Não foi possível salvar as posições no servidor.'
+      );
+    }
+  };
+
+  const handleDiscardPositionDraft = () => {
+    setPositions(savedPositions);
+    setHasUnsavedPositions(false);
+    setPositionSaveNotice(null);
+    setPositionSaveError(null);
+    setAdjustMode(false);
   };
 
   const handleImageClickForAdjustment = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -445,7 +497,7 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
       ...positions,
       [stepToAdjust]: { left: clampedLeft, top: clampedTop },
     };
-    persistPositions(next);
+    updateDraftPositions(next);
   };
 
   const handleManualCoordChange = (stepId: number, axis: 'left' | 'top', value: number) => {
@@ -459,13 +511,13 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
         [axis]: clamped,
       },
     };
-    persistPositions(next);
+    updateDraftPositions(next);
   };
 
   const handleResetDefaultPositions = () => {
     if (!isOwner) return;
     const defaults = getDefaultPositions();
-    persistPositions(defaults);
+    updateDraftPositions(defaults);
   };
 
   const handleChangeStepLayout = (stepId: number, layout: StepImageLayout) => {
@@ -475,18 +527,21 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
       [stepId]: layout,
     };
     setLayouts(next);
+    setUploadError(null);
     try {
       window.localStorage.setItem(STORAGE_LAYOUTS_KEY, JSON.stringify(next));
     } catch {
       // ignore
     }
-    void syncStateToServer({ layouts: next }).then((ok) => {
-      if (ok) {
+    void syncStateToServer({ layouts: next }).then((result) => {
+      if (result.ok) {
         setSaveFeedback(
           layout === 'side'
-            ? 'Posição "Ao lado do texto" salva no site!'
-            : 'Posição "Em cima do texto" salva no site!'
+            ? 'Posição "Ao lado do texto" salva permanentemente no site!'
+            : 'Posição "Em cima do texto" salva permanentemente no site!'
         );
+      } else {
+        setUploadError(result.error ?? 'Falha ao salvar posição da imagem no servidor.');
       }
     });
   };
@@ -526,16 +581,20 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
       [activeStep.id]: pendingPreviewUrl,
     }));
 
-    const ok = await syncStateToServer({
+    const result = await syncStateToServer({
       images: { [String(activeStep.id)]: pendingPreviewUrl },
       layouts,
     });
 
     setPendingPreviewUrl(null);
-    if (ok) {
-      setSaveFeedback('Imagem salva no site! Ela já pode ser vista em qualquer computador.');
+    if (result.ok) {
+      setSaveFeedback(
+        'Imagem salva permanentemente no site! Ela já pode ser vista em qualquer computador.'
+      );
     } else {
-      setUploadError('Imagem salva neste navegador, mas houve falha ao sincronizar com o servidor.');
+      setUploadError(
+        result.error ?? 'Imagem salva neste navegador, mas houve falha ao gravar no servidor.'
+      );
     }
   };
 
@@ -556,15 +615,15 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
     });
     setPendingPreviewUrl(null);
 
-    const ok = await syncStateToServer({
+    const result = await syncStateToServer({
       images: { [String(activeStep.id)]: '' },
     });
 
-    setSaveFeedback(
-      ok
-        ? 'Imagem removida do site em todos os computadores.'
-        : 'Imagem removida deste navegador.'
-    );
+    if (result.ok) {
+      setSaveFeedback('Imagem removida permanentemente do site em todos os computadores.');
+    } else {
+      setUploadError(result.error ?? 'Imagem removida localmente, mas houve falha no servidor.');
+    }
   };
 
   const currentSavedImage = activeStep ? savedImages[activeStep.id] ?? null : null;
@@ -733,18 +792,39 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
     );
   };
 
+  const Wrapper: 'section' | 'main' = embedded ? 'section' : 'main';
+
   return (
-    <main className="mx-auto max-w-[1280px] px-4 py-8 sm:px-6 lg:py-10">
+    <Wrapper
+      aria-labelledby="care-trail-heading"
+      className={
+        embedded
+          ? 'mt-8 rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6'
+          : 'mx-auto max-w-[1280px] px-4 py-8 sm:px-6 lg:py-10'
+      }
+    >
       {/* Header & Admin-Only Discreet Adjust Positions Toggle */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div className="max-w-3xl">
           <p className="text-xs font-semibold text-[#0052A3]">
-            Linha de Cuidado Interativa · Educação em Saúde no SUS
+            Linha de Cuidado Interativa · Da Detecção à Alta
           </p>
-          <h1 className="mt-1.5 font-display text-3xl font-bold tracking-tight text-[#0F172A] sm:text-4xl">
-            Trilha de Cuidado no SUS
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-[#334155] sm:text-base">
+          {embedded ? (
+            <h2
+              id="care-trail-heading"
+              className="mt-1 font-display text-2xl font-bold tracking-tight text-[#0F172A]"
+            >
+              Trilha de Cuidado no SUS
+            </h2>
+          ) : (
+            <h1
+              id="care-trail-heading"
+              className="mt-1.5 font-display text-3xl font-bold tracking-tight text-[#0F172A] sm:text-4xl"
+            >
+              Trilha de Cuidado no SUS
+            </h1>
+          )}
+          <p className="mt-2 text-sm leading-relaxed text-[#334155]">
             Clique nos <strong className="font-semibold text-[#0052A3]">5 pontos pulsantes</strong>{' '}
             sobre os passos da trilha abaixo para abrir a explicação simples de cada etapa do
             atendimento gratuito no SUS.
@@ -753,22 +833,65 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
 
         {/* Rule: ONLY visible when Admin (isOwner) is logged in */}
         {isOwner && (
-          <button
-            type="button"
-            onClick={() => setAdjustMode((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 self-start rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors sm:self-auto ${
-              adjustMode
-                ? 'border-[#0052A3] bg-[#E6F0FA] font-semibold text-[#0052A3]'
-                : 'border-[#CBD5E1] bg-white text-[#475569] hover:border-[#0052A3] hover:text-[#0052A3]'
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {adjustMode ? 'Concluir ajuste de posições' : 'Ajustar posições dos botões'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {adjustMode && (
+              <button
+                type="button"
+                disabled={savingToServer}
+                onClick={() => void handleSavePositionsPermanently()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#047857] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#065F46] disabled:opacity-60"
+              >
+                {savingToServer ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {savingToServer ? 'Salvando...' : 'Salvar posições permanentemente'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (adjustMode) {
+                  handleDiscardPositionDraft();
+                } else {
+                  setPositionSaveNotice(null);
+                  setPositionSaveError(null);
+                  setAdjustMode(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                adjustMode
+                  ? 'border-[#CBD5E1] bg-white text-[#475569] hover:border-[#C81E3A] hover:text-[#C81E3A]'
+                  : 'border-[#CBD5E1] bg-white text-[#475569] hover:border-[#0052A3] hover:text-[#0052A3]'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{adjustMode ? 'Cancelar ajuste' : 'Ajustar posições dos botões'}</span>
+            </button>
+          </div>
         )}
       </div>
+
+      {/* Persistent Confirmation / Error Banner visible even after closing Adjust Mode */}
+      {isOwner && positionSaveNotice && !adjustMode && (
+        <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-[#86EFAC] bg-[#F0FDF4] px-4 py-2.5 text-xs font-semibold text-[#166534]">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" aria-hidden="true" />
+            <span>{positionSaveNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setPositionSaveNotice(null)}
+            aria-label="Fechar aviso"
+            className="text-[#166534] hover:opacity-75"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Interactive Position Calibration Bar (Strictly restricted to isOwner && adjustMode) */}
       {isOwner && adjustMode && (
@@ -780,34 +903,46 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
             <div className="flex items-center gap-2 text-xs font-semibold text-[#0052A3]">
               <Crosshair className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                Modo de Ajuste (Adm): escolha um passo abaixo e clique diretamente na imagem para
-                salvar a nova posição no site.
+                Modo de Ajuste (Adm): selecione o passo abaixo, clique no local exato da imagem e
+                depois clique em <strong className="text-[#047857]">Salvar posições permanentemente</strong>.
               </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {savingToServer && (
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#0052A3]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>Salvando no servidor...</span>
-                </span>
-              )}
-              {!savingToServer && positionSaveNotice && (
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#047857]">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{positionSaveNotice}</span>
+              {hasUnsavedPositions && !savingToServer && (
+                <span className="font-mono text-[11px] font-semibold text-[#B45309]">
+                  Alterações não salvas
                 </span>
               )}
               <button
                 type="button"
+                disabled={savingToServer}
+                onClick={() => void handleSavePositionsPermanently()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#047857] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#065F46] disabled:opacity-60"
+              >
+                {savingToServer ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{savingToServer ? 'Salvando...' : 'Salvar posições permanentemente'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleResetDefaultPositions}
-                className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#334155] transition-colors hover:border-[#0052A3] hover:text-[#0052A3]"
+                className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:border-[#0052A3] hover:text-[#0052A3]"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Restaurar coordenadas padrão</span>
+                <span>Restaurar padrão</span>
               </button>
             </div>
           </div>
+
+          {positionSaveError && (
+            <div className="mt-3 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 py-2 text-xs font-semibold text-[#991B1B]">
+              {positionSaveError}
+            </div>
+          )}
 
           <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
             {CARE_TRAIL_STEPS.map((step) => {
@@ -1097,6 +1232,6 @@ export const CareTrailView: React.FC<CareTrailViewProps> = ({ isOwner }) => {
           </div>
         </div>
       )}
-    </main>
+    </Wrapper>
   );
 };

@@ -15,7 +15,6 @@ export type ActiveSection =
   | 'mapa'
   | 'virus'
   | 'dados'
-  | 'trilha'
   | 'prevencao';
 
 interface TopNavProps {
@@ -36,7 +35,6 @@ const NAV_ITEMS: { id: ActiveSection; label: string }[] = [
   { id: 'mapa', label: 'Atlas 3D' },
   { id: 'virus', label: 'Vírus 3D' },
   { id: 'dados', label: 'Bioestatística' },
-  { id: 'trilha', label: 'Trilha de Cuidado' },
   { id: 'prevencao', label: 'Prevenção & SUS' },
 ];
 

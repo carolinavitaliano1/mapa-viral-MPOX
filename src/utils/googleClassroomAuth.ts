@@ -118,12 +118,16 @@ export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
-export const getAdminIdToken = async (): Promise<string | null> => {
+export const getAdminIdToken = async (forceRefresh = false): Promise<string | null> => {
   if (!auth.currentUser) return null;
   try {
-    return await auth.currentUser.getIdToken();
+    return await auth.currentUser.getIdToken(forceRefresh);
   } catch {
-    return null;
+    try {
+      return await auth.currentUser.getIdToken(true);
+    } catch {
+      return null;
+    }
   }
 };
 

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { BiostatisticsView } from './components/BiostatisticsView';
-import { CareTrailView } from './components/CareTrailView';
 import { ClassroomModal } from './components/ClassroomModal';
 import { ClassroomPageView } from './components/ClassroomPageView';
 import { GithubModal } from './components/GithubModal';
@@ -141,16 +140,9 @@ export default function App() {
         </>
       )}
 
-      {activeSection === 'trilha' && (
-        <>
-          <CareTrailView isOwner={isOwner} />
-          <SiteFooter />
-        </>
-      )}
-
       {activeSection === 'prevencao' && (
         <>
-          <PreventionView onShareToClassroom={ownerShareHandler} />
+          <PreventionView isOwner={isOwner} onShareToClassroom={ownerShareHandler} />
           <SiteFooter />
         </>
       )}
