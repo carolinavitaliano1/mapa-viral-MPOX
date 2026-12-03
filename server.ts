@@ -323,10 +323,166 @@ function isSafeExternalHttpsUrl(rawUrl: string): { ok: boolean; normalized?: str
   return { ok: true, normalized };
 }
 
+const CARE_TRAIL_STATE_FILE = path.resolve(__dirname, 'care-trail-state.json');
+const ADMIN_OWNER_EMAIL = 'carolinavitaliano1@gmail.com';
+
+interface CareTrailPersistedState {
+  positions: Record<string, { left: number; top: number }>;
+  layouts: Record<string, 'side' | 'top'>;
+  images: Record<string, string>;
+  updatedAt: string;
+}
+
+const DEFAULT_CARE_TRAIL_STATE: CareTrailPersistedState = {
+  positions: {
+    '1': { left: 28, top: 23 },
+    '2': { left: 73, top: 32 },
+    '3': { left: 30, top: 49 },
+    '4': { left: 73, top: 61 },
+    '5': { left: 30, top: 76 },
+  },
+  layouts: {
+    '1': 'side',
+    '2': 'side',
+    '3': 'side',
+    '4': 'side',
+    '5': 'side',
+  },
+  images: {},
+  updatedAt: new Date().toISOString(),
+};
+
+function readCareTrailState(): CareTrailPersistedState {
+  try {
+    if (fs.existsSync(CARE_TRAIL_STATE_FILE)) {
+      const raw = fs.readFileSync(CARE_TRAIL_STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<CareTrailPersistedState>;
+      return {
+        positions: { ...DEFAULT_CARE_TRAIL_STATE.positions, ...(parsed.positions ?? {}) },
+        layouts: { ...DEFAULT_CARE_TRAIL_STATE.layouts, ...(parsed.layouts ?? {}) },
+        images: parsed.images ?? {},
+        updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+      };
+    }
+  } catch {
+    // Fallback to default state if file is missing or corrupted
+  }
+  return DEFAULT_CARE_TRAIL_STATE;
+}
+
+function writeCareTrailState(next: CareTrailPersistedState): void {
+  fs.writeFileSync(CARE_TRAIL_STATE_FILE, JSON.stringify(next, null, 2), 'utf8');
+}
+
+function verifyAdminBearerToken(authHeader: string | undefined): boolean {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(payloadJson) as { email?: string; exp?: number };
+    if (!payload.email || payload.email.toLowerCase() !== ADMIN_OWNER_EMAIL) {
+      return false;
+    }
+    if (typeof payload.exp === 'number' && payload.exp * 1000 < Date.now() - 60_000) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   const httpServer = http.createServer(app);
+
+  // 0. Care Trail persistent configuration API (positions, layouts, images visible on any PC)
+  app.get('/api/care-trail', (_req: Request, res: Response) => {
+    const state = readCareTrailState();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(state);
+  });
+
+  app.put(
+    '/api/care-trail',
+    express.json({ limit: '15mb' }),
+    (req: Request, res: Response) => {
+      if (!verifyAdminBearerToken(req.headers.authorization)) {
+        res.status(403).json({
+          error: 'Apenas a administradora (carolinavitaliano1@gmail.com) pode salvar alterações no site.',
+        });
+        return;
+      }
+
+      const current = readCareTrailState();
+      const body = (req.body ?? {}) as Partial<CareTrailPersistedState>;
+
+      const nextPositions: Record<string, { left: number; top: number }> = {
+        ...current.positions,
+      };
+      if (body.positions && typeof body.positions === 'object') {
+        for (const stepId of ['1', '2', '3', '4', '5']) {
+          const item = body.positions[stepId];
+          if (
+            item &&
+            typeof item.left === 'number' &&
+            typeof item.top === 'number' &&
+            Number.isFinite(item.left) &&
+            Number.isFinite(item.top)
+          ) {
+            nextPositions[stepId] = {
+              left: Math.min(98, Math.max(2, Number(item.left.toFixed(1)))),
+              top: Math.min(98, Math.max(2, Number(item.top.toFixed(1)))),
+            };
+          }
+        }
+      }
+
+      const nextLayouts: Record<string, 'side' | 'top'> = { ...current.layouts };
+      if (body.layouts && typeof body.layouts === 'object') {
+        for (const stepId of ['1', '2', '3', '4', '5']) {
+          const layout = body.layouts[stepId];
+          if (layout === 'side' || layout === 'top') {
+            nextLayouts[stepId] = layout;
+          }
+        }
+      }
+
+      const nextImages: Record<string, string> = { ...current.images };
+      if (body.images && typeof body.images === 'object') {
+        for (const stepId of ['1', '2', '3', '4', '5']) {
+          if (Object.prototype.hasOwnProperty.call(body.images, stepId)) {
+            const val = body.images[stepId];
+            if (typeof val === 'string' && val.startsWith('data:image/')) {
+              nextImages[stepId] = val;
+            } else if (!val) {
+              delete nextImages[stepId];
+            }
+          }
+        }
+      }
+
+      const nextState: CareTrailPersistedState = {
+        positions: nextPositions,
+        layouts: nextLayouts,
+        images: nextImages,
+        updatedAt: new Date().toISOString(),
+      };
+
+      try {
+        writeCareTrailState(nextState);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(nextState);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Erro ao gravar alterações no servidor.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
 
   // 1. Live official WHO / OWID Mpox Surveillance JSON API
   app.get('/api/mpox-live', async (req: Request, res: Response) => {

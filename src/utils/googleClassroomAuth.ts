@@ -118,6 +118,15 @@ export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
+export const getAdminIdToken = async (): Promise<string | null> => {
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken();
+  } catch {
+    return null;
+  }
+};
+
 export const logout = async () => {
   await auth.signOut();
   cachedAccessToken = null;

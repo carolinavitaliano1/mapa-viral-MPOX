@@ -1,0 +1,18 @@
+{
+  "positions": {
+    "1": { "left": 28, "top": 23 },
+    "2": { "left": 73, "top": 32 },
+    "3": { "left": 30, "top": 49 },
+    "4": { "left": 73, "top": 61 },
+    "5": { "left": 30, "top": 76 }
+  },
+  "layouts": {
+    "1": "side",
+    "2": "side",
+    "3": "side",
+    "4": "side",
+    "5": "side"
+  },
+  "images": {},
+  "updatedAt": "2026-12-03T21:55:00.000Z"
+}
