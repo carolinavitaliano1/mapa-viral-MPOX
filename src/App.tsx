@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BiostatisticsView } from './components/BiostatisticsView';
 import { ClassroomModal } from './components/ClassroomModal';
+import { ClassroomPageView } from './components/ClassroomPageView';
 import { GithubModal } from './components/GithubModal';
 import { GlobeView } from './components/GlobeView';
 import { HomeView } from './components/HomeView';
@@ -10,7 +11,12 @@ import { VirusView } from './components/VirusView';
 import { DEFAULT_GITHUB_URL } from './data/mpoxTimeline';
 import { useLiveMpoxData } from './hooks/useLiveMpoxData';
 import { ClassroomPostDraft } from './utils/googleClassroomApi';
-import { initAuth, isClassroomOwner } from './utils/googleClassroomAuth';
+import {
+  googleSignIn,
+  initAuth,
+  isClassroomOwner,
+  logout,
+} from './utils/googleClassroomAuth';
 
 const GITHUB_STORAGE_KEY = 'atlas_mpox_sus_github_url';
 
@@ -19,7 +25,9 @@ export default function App() {
   const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [classroomModalOpen, setClassroomModalOpen] = useState(false);
   const [classroomDraft, setClassroomDraft] = useState<ClassroomPostDraft | null>(null);
+  const [isAuthed, setIsAuthed] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const liveData = useLiveMpoxData();
   const [githubUrl, setGithubUrl] = useState<string>(() => {
     try {
@@ -33,9 +41,11 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = initAuth(
       (authedUser) => {
+        setIsAuthed(true);
         setIsOwner(isClassroomOwner(authedUser));
       },
       () => {
+        setIsAuthed(false);
         setIsOwner(false);
         setClassroomModalOpen(false);
       }
@@ -62,6 +72,25 @@ export default function App() {
     setClassroomModalOpen(true);
   };
 
+  const handleAdminLogin = async () => {
+    setIsLoggingIn(true);
+    try {
+      await googleSignIn();
+    } catch {
+      // Ignore cancelled popup or auth errors cleanly
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      // Ignore sign-out errors
+    }
+  };
+
   const ownerShareHandler = isOwner
     ? (draft: ClassroomPostDraft) => handleOpenClassroomWithDraft(draft)
     : undefined;
@@ -70,10 +99,14 @@ export default function App() {
     <div className="min-h-screen bg-[#F4F7FA] text-[#0F172A]">
       <TopNav
         activeSection={activeSection}
+        isAuthed={isAuthed}
         isOwner={isOwner}
+        isLoggingIn={isLoggingIn}
         onChangeSection={handleChangeSection}
         onOpenGithubModal={() => setGithubModalOpen(true)}
         onOpenClassroomModal={() => handleOpenClassroomWithDraft()}
+        onAdminLogin={() => void handleAdminLogin()}
+        onLogout={() => void handleLogout()}
       />
 
       {activeSection === 'inicio' && (
@@ -81,9 +114,15 @@ export default function App() {
           <HomeView
             liveData={liveData}
             onNavigate={handleChangeSection}
-            onOpenClassroomModal={() => handleOpenClassroomWithDraft()}
             onOpenGithubModal={() => setGithubModalOpen(true)}
           />
+          <SiteFooter />
+        </>
+      )}
+
+      {activeSection === 'turma' && (
+        <>
+          <ClassroomPageView onOpenClassroomModal={() => handleOpenClassroomWithDraft()} />
           <SiteFooter />
         </>
       )}
@@ -96,11 +135,7 @@ export default function App() {
 
       {activeSection === 'dados' && (
         <>
-          <BiostatisticsView
-            liveData={liveData}
-            onOpenGithubModal={() => setGithubModalOpen(true)}
-            onShareToClassroom={ownerShareHandler}
-          />
+          <BiostatisticsView liveData={liveData} />
           <SiteFooter />
         </>
       )}

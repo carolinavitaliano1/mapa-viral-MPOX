@@ -1,18 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
   Calculator,
-  Database,
-  Download,
-  GitBranch,
   RefreshCw,
-  RotateCcw,
-  Upload,
 } from 'lucide-react';
 import { LiveMpoxController } from '../hooks/useLiveMpoxData';
 import { AutoRefreshMode, CountryLiveStats } from '../types/liveMpox';
-import { SAMPLE_UF_CSV_TEMPLATE } from '../utils/ufFeedParser';
 
 interface LiveSurveillancePanelProps {
   liveData: LiveMpoxController;
@@ -72,61 +66,14 @@ export const LiveSurveillancePanel: React.FC<LiveSurveillancePanelProps> = ({
     loading,
     refreshing,
     error,
+    sseConnected,
     autoRefresh,
     setAutoRefresh,
     refreshNow,
-    customFeedUrl,
-    customFeedMeta,
-    customFeedLoading,
-    customFeedError,
-    syncRemoteFeed,
-    importLocalCsv,
-    resetUfData,
   } = liveData;
 
-  const [repoDrawerOpen, setRepoDrawerOpen] = useState(false);
-  const [urlInput, setUrlInput] = useState(customFeedUrl);
   const [trendSeries, setTrendSeries] = useState<'global' | 'brazil'>('global');
   const [hoveredBarIdx, setHoveredBarIdx] = useState<number | null>(null);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleSyncSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSyncNotice(null);
-    const ok = await syncRemoteFeed(urlInput);
-    if (ok) {
-      setSyncNotice('Repositório sincronizado: gráficos por UF, calculadora e colunas 3D atualizados.');
-    }
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setSyncNotice(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = typeof reader.result === 'string' ? reader.result : '';
-      const ok = importLocalCsv(content, file.name);
-      if (ok) {
-        setSyncNotice(`Arquivo "${file.name}" importado e aplicado em tempo real.`);
-      }
-    };
-    reader.readAsText(file, 'utf-8');
-    e.target.value = '';
-  };
-
-  const handleDownloadTemplate = () => {
-    const blob = new Blob([SAMPLE_UF_CSV_TEMPLATE], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'mpox_uf_modelo.csv';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
 
   const applyCountryToCalc = (stats: CountryLiveStats, fallbackPop: number) => {
     onApplyToCalculator({
@@ -208,17 +155,17 @@ export const LiveSurveillancePanel: React.FC<LiveSurveillancePanelProps> = ({
               {loading
                 ? 'Sincronizando...'
                 : snapshot
-                  ? `Atualizado às ${formatPtTime(snapshot.fetchedAt)}`
+                  ? `Atualizado às ${formatPtTime(snapshot.fetchedAt)}${sseConnected ? ' · Stream ativo' : ''}`
                   : 'Aguardando conexão'}
             </span>
           </div>
           <p className="mt-1 text-xs text-[#475569]">
-            Série pública da Organização Mundial da Saúde (via Our World in Data) com atualização
-            automática e sincronização direta de bases por UF via repositório GitHub ou arquivo CSV.
+            Dados globais e nacionais extraídos em tempo real do repositório oficial de vigilância da
+            Organização Mundial da Saúde (via Our World in Data).
           </p>
         </div>
 
-        {/* Refresh & Repository Controls */}
+        {/* Refresh Controls */}
         <div className="flex flex-wrap items-center gap-2">
           <div
             className="inline-flex items-center rounded-lg border border-[#CBD5E1] bg-[#F1F5F9] p-0.5"
@@ -252,21 +199,7 @@ export const LiveSurveillancePanel: React.FC<LiveSurveillancePanelProps> = ({
               className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-[#0052A3]' : ''}`}
               aria-hidden="true"
             />
-            <span>{refreshing ? 'Atualizando' : 'Atualizar agora'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setRepoDrawerOpen((v) => !v)}
-            aria-expanded={repoDrawerOpen}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
-              repoDrawerOpen || customFeedMeta.kind !== 'reference'
-                ? 'border-[#0052A3] bg-[#E6F0FA] text-[#0052A3]'
-                : 'border-[#CBD5E1] bg-white text-[#1E293B] hover:border-[#0052A3] hover:text-[#0052A3]'
-            }`}
-          >
-            <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Repositório / CSV</span>
+            <span>{refreshing ? 'Atualizando...' : 'Atualizar agora'}</span>
           </button>
         </div>
       </div>
@@ -276,106 +209,6 @@ export const LiveSurveillancePanel: React.FC<LiveSurveillancePanelProps> = ({
         <div className="mt-4 flex items-center gap-2.5 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-medium text-[#991B1B]">
           <AlertCircle className="h-4 w-4 shrink-0 text-[#C81E3A]" aria-hidden="true" />
           <span>{error}</span>
-        </div>
-      )}
-
-      {/* Expandable Live GitHub Repository / CSV Sync Drawer */}
-      {repoDrawerOpen && (
-        <div className="mt-4 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
-                <Database className="h-4 w-4 text-[#0052A3]" aria-hidden="true" />
-                <span>Sincronizar Dados por UF via Repositório Real (GitHub CSV/JSON)</span>
-              </h3>
-              <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                Cole o link público de um arquivo CSV ou JSON no GitHub (ou Google Sheets publicado
-                em CSV) com colunas <code className="font-mono font-semibold text-[#0052A3]">uf,casos,populacao,obitos</code>.
-                Ao atualizar o arquivo no repositório, o Atlas atualiza o gráfico por UF, a
-                calculadora e as colunas 3D do Globo automaticamente.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] transition-colors hover:border-[#0052A3] hover:text-[#0052A3]"
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Baixar modelo CSV</span>
-            </button>
-          </div>
-
-          <form onSubmit={handleSyncSubmit} className="mt-3.5 flex flex-col gap-2.5 sm:flex-row">
-            <input
-              type="url"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://raw.githubusercontent.com/usuario/repo/main/mpox_uf.csv"
-              className="flex-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs text-[#0F172A] placeholder-[#64748B] focus:border-[#0052A3] focus:outline-none"
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="submit"
-                disabled={customFeedLoading}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0052A3] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#003E7E] disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${customFeedLoading ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{customFeedLoading ? 'Lendo...' : 'Sincronizar URL'}</span>
-              </button>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,.json,text/csv,application/json"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 text-xs font-medium text-[#1E293B] transition-colors hover:border-[#0052A3] hover:text-[#0052A3]"
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Importar CSV/JSON</span>
-              </button>
-
-              {customFeedMeta.kind !== 'reference' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetUfData();
-                    setUrlInput('');
-                    setSyncNotice('Base educativa de referência restaurada.');
-                  }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 text-xs font-medium text-[#475569] transition-colors hover:border-[#C81E3A] hover:text-[#C81E3A]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Restaurar padrão</span>
-                </button>
-              )}
-            </div>
-          </form>
-
-          {customFeedError && (
-            <p className="mt-2.5 text-xs font-medium text-[#C81E3A]">{customFeedError}</p>
-          )}
-          {syncNotice && !customFeedError && (
-            <p className="mt-2.5 text-xs font-medium text-[#047857]">{syncNotice}</p>
-          )}
-
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-2.5 text-[11px] text-[#475569]">
-            <span>
-              Fonte UF ativa:{' '}
-              <strong className="font-semibold text-[#0F172A]">{customFeedMeta.label}</strong> (
-              {customFeedMeta.rowCount} UFs)
-            </span>
-            <span className="font-mono tabular-nums">
-              Sincronizado às {formatPtTime(customFeedMeta.updatedAt)}
-            </span>
-          </div>
         </div>
       )}
 
