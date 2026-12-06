@@ -548,7 +548,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
 
   return (
     <section
-      className={`relative h-[calc(100vh-56px)] min-h-[620px] w-full overflow-hidden select-none transition-colors duration-300 ${
+      className={`relative h-[calc(100dvh-56px)] min-h-[440px] w-full overflow-hidden select-none transition-colors duration-300 ${
         isDark ? 'bg-[#090E1A] text-slate-100' : 'bg-[#EEF4F9] text-[#0F172A]'
       }`}
       aria-label="Atlas Interativo de Anatomia Humana 3D na Mpox"
@@ -577,15 +577,15 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
       />
 
       {/* Top HUD Bar — Keeps center unobstructed for the 3D human body */}
-      <div className="pointer-events-none absolute left-3 right-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2.5">
+      <div className="pointer-events-none absolute left-3 right-3 top-2.5 z-20 flex items-center justify-between gap-2">
         {/* Top-Left: Drawer Toggle + Editorial Lockup */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex min-w-0 items-center gap-2">
           {!leftOpen && (
             <button
               type="button"
               onClick={() => setLeftOpen(true)}
               title="Abrir dissecção em camadas"
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-semibold shadow-md transition ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md transition ${
                 isDark
                   ? 'border-slate-700/80 bg-[#0F172A]/95 text-slate-100 hover:border-sky-400/70 hover:bg-[#162235]'
                   : 'border-[#CBD5E1] bg-white/96 text-[#0F172A] hover:border-[#0052A3] hover:bg-[#F0F7FD]'
@@ -600,7 +600,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
           )}
 
           <div
-            className={`rounded-xl border px-3.5 py-2 shadow-md ${
+            className={`min-w-0 rounded-xl border px-3 py-1.5 shadow-md ${
               isDark
                 ? 'border-slate-700/75 bg-[#0F172A]/92'
                 : 'border-[#CBD5E1] bg-white/95'
@@ -608,11 +608,11 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
           >
             <div className="flex items-center gap-2">
               <span
-                className={`h-2 w-2 rounded-full ${isDark ? 'bg-sky-400' : 'bg-[#0052A3]'}`}
+                className={`h-2 w-2 shrink-0 rounded-full ${isDark ? 'bg-sky-400' : 'bg-[#0052A3]'}`}
                 aria-hidden="true"
               />
               <h1
-                className={`font-display text-xs font-bold tracking-tight whitespace-nowrap sm:text-sm ${
+                className={`truncate font-display text-xs font-bold tracking-tight whitespace-nowrap sm:text-sm ${
                   isDark ? 'text-slate-50' : 'text-[#0F172A]'
                 }`}
               >
@@ -620,7 +620,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
               </h1>
             </div>
             <p
-              className={`mt-0.5 hidden text-[11px] sm:block ${
+              className={`mt-0.5 hidden truncate text-[11px] xl:block ${
                 isDark ? 'text-slate-400' : 'text-[#475569]'
               }`}
             >
@@ -771,7 +771,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
       {/* Slimmer 2-Tab Left Dissection Panel (Camadas | Pele 3D) */}
       <aside
         aria-label="Dissecção em Camadas e Controles 3D"
-        className={`absolute bottom-3 left-3 top-[68px] z-20 flex w-[276px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border shadow-2xl transition-all duration-300 ${
+        className={`absolute bottom-2.5 left-3 top-[60px] z-20 flex w-[276px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border shadow-2xl transition-all duration-300 ${
           isDark
             ? 'border-slate-700/80 bg-[#0F172A]/95 text-slate-100'
             : 'border-[#CBD5E1] bg-white/96 text-[#0F172A]'
@@ -1447,13 +1447,13 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
 
       {/* Single-Row Adaptive Bottom Floating Dock */}
       <div
-        className={`pointer-events-none absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center justify-center transition-all duration-300 ${
-          leftOpen && !drawerOpen ? 'lg:left-[calc(50%+138px)]' : ''
+        className={`pointer-events-none absolute inset-x-3 bottom-2.5 z-20 flex items-center justify-center transition-all duration-300 ${
+          leftOpen && !drawerOpen ? 'lg:pl-[288px]' : ''
         }`}
       >
         {skinViewMode === 'fases_lesao' ? (
           <div
-            className={`pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border px-2.5 py-1.5 shadow-xl ${
+            className={`pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border px-2.5 py-1.5 shadow-xl ${
               isDark
                 ? 'border-slate-700/85 bg-[#0F172A]/95'
                 : 'border-[#CBD5E1] bg-white/96'
@@ -1466,7 +1466,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
                   key={phase.id}
                   type="button"
                   onClick={() => handleSelect3DPhase(phase.index)}
-                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1 text-xs font-semibold transition ${
                     isActive
                       ? 'bg-amber-500 text-slate-950 shadow-xs'
                       : isDark
@@ -1485,7 +1485,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
             })}
 
             <span
-              className={`mx-0.5 h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-[#E2E8F0]'}`}
+              className={`mx-0.5 h-4 w-px shrink-0 ${isDark ? 'bg-slate-700' : 'bg-[#E2E8F0]'}`}
               aria-hidden="true"
             />
 
@@ -1493,7 +1493,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
               type="button"
               onClick={() => setIsPlayingProgression((p) => !p)}
               title={isPlayingProgression ? 'Pausar progressão' : 'Reproduzir progressão clínica'}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1 text-xs font-semibold transition ${
                 isPlayingProgression
                   ? 'bg-teal-500 text-slate-950'
                   : isDark
@@ -1515,7 +1515,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
               type="button"
               onClick={() => handleSetSkinViewMode('anatomia')}
               title="Voltar ao modo anatômico padrão"
-              className={`rounded-xl p-1.5 transition ${
+              className={`shrink-0 rounded-xl p-1 transition ${
                 isDark
                   ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
                   : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
@@ -1526,7 +1526,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
           </div>
         ) : (
           <div
-            className={`pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-2xl border p-1.5 shadow-xl ${
+            className={`pointer-events-auto flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border p-1 shadow-xl ${
               isDark
                 ? 'border-slate-700/85 bg-[#0F172A]/95'
                 : 'border-[#CBD5E1] bg-white/96'
@@ -1535,7 +1535,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
             <button
               type="button"
               onClick={() => handleSetSkinViewMode('fases_lesao')}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
                 isDark
                   ? 'bg-amber-500/18 text-amber-300 hover:bg-amber-500/28'
                   : 'bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7]'
@@ -1548,7 +1548,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
             <button
               type="button"
               onClick={() => setSecondaryModal('lesions')}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
                 isDark
                   ? 'text-slate-200 hover:bg-slate-800'
                   : 'text-[#334155] hover:bg-[#F1F5F9]'
@@ -1564,7 +1564,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
             <button
               type="button"
               onClick={() => setSecondaryModal('differential')}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
                 isDark
                   ? 'text-slate-200 hover:bg-slate-800'
                   : 'text-[#334155] hover:bg-[#F1F5F9]'
@@ -1580,7 +1580,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
             <button
               type="button"
               onClick={() => setSecondaryModal('planes')}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
                 isDark
                   ? 'text-slate-200 hover:bg-slate-800'
                   : 'text-[#334155] hover:bg-[#F1F5F9]'
@@ -1602,7 +1602,7 @@ export const AnatomyAtlasView: React.FC<AnatomyAtlasViewProps> = ({
       {drawerOpen && selectedRegion && (
         <aside
           aria-label={`Ficha clínica: ${selectedRegion.name}`}
-          className="select-text fixed inset-x-3 bottom-3 z-40 flex max-h-[72vh] flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white text-[#0F172A] shadow-2xl lg:inset-x-auto lg:bottom-16 lg:right-3 lg:top-[68px] lg:max-h-none lg:w-[432px]"
+          className="select-text fixed inset-x-3 bottom-3 z-40 flex max-h-[72vh] flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white text-[#0F172A] shadow-2xl lg:inset-x-auto lg:bottom-14 lg:right-3 lg:top-[60px] lg:max-h-none lg:w-[432px]"
         >
           {/* Color-coded Anatomical Top Accent Rule */}
           <div

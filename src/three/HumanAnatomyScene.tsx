@@ -16,7 +16,6 @@ import {
 import {
   createAnatomyShadowTexture,
   createBeanLymphNodeGeometry,
-  createOrganicTissueBumpTexture,
   createSculptedBrainHemisphereGeometry,
   createSculptedLungGeometry,
   createStudioPlinthTexture,
@@ -27,6 +26,11 @@ import {
   createMorphableLesionDomeGeometry,
   SkinViewMode,
 } from './lesionShaders';
+import {
+  createMedicalOrganMaterial,
+  createOcularIrisTexture,
+  createOcularScleraTexture,
+} from './medicalMaterials';
 
 export interface ActivePlanesState {
   sagital: boolean;
@@ -131,19 +135,74 @@ const FULL_BODY_LESION_ANCHORS: LesionAnchor[] = [
   { pos: [-0.41, -1.2409, 0.0417], normal: [0.357, -0.083, 0.931], radius: 0.026 },
 ];
 
-function detectSoftwareWebGL(): boolean {
-  try {
-    const probeCanvas = document.createElement('canvas');
-    const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param) || '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
+/**
+ * Multi-tier resilient WebGLRenderer creation: avoids creating any throwaway probe canvas
+ * that could trigger browser context limits on Windows/Chrome, falls back cleanly across
+ * powerPreference and explicit WebGL2/WebGL1 contexts before reporting unavailability.
+ */
+function createSafeWebGLRenderer(): {
+  renderer: THREE.WebGLRenderer | null;
+  isSoftwareGl: boolean;
+} {
+  const attempts: Array<() => THREE.WebGLRenderer> = [
+    () =>
+      new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      }),
+    () =>
+      new THREE.WebGLRenderer({
+        antialias: false,
+        alpha: true,
+        powerPreference: 'low-power',
+        failIfMajorPerformanceCaveat: false,
+      }),
+    () => {
+      const canvas = document.createElement('canvas');
+      const attrs: WebGLContextAttributes = {
+        alpha: true,
+        antialias: false,
+        depth: true,
+        stencil: false,
+        failIfMajorPerformanceCaveat: false,
+        powerPreference: 'default',
+      };
+      const ctx =
+        (canvas.getContext('webgl2', attrs) as WebGL2RenderingContext | null) ||
+        (canvas.getContext('webgl', attrs) as WebGLRenderingContext | null) ||
+        (canvas.getContext('experimental-webgl', attrs) as WebGLRenderingContext | null);
+      if (!ctx) throw new Error('No GL context');
+      return new THREE.WebGLRenderer({
+        canvas,
+        context: ctx,
+        antialias: false,
+        alpha: true,
+      });
+    },
+  ];
+
+  for (const make of attempts) {
+    try {
+      const renderer = make();
+      const gl = renderer.getContext();
+      let isSoftwareGl = false;
+      try {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param) || '');
+        isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        isSoftwareGl = false;
+      }
+      return { renderer, isSoftwareGl };
+    } catch {
+      // Try next fallback tier cleanly
+    }
   }
+
+  return { renderer: null, isSoftwareGl: true };
 }
 
 function classifySkeletonBone(name: string): string {
@@ -178,10 +237,7 @@ function classifySkeletonBone(name: string): string {
   ) {
     return `${side}_forearm`;
   }
-  if (
-    name.includes('femur') ||
-    name.includes('patella')
-  ) {
+  if (name.includes('femur') || name.includes('patella')) {
     return `${side}_thigh`;
   }
   if (
@@ -246,6 +302,27 @@ function createAlignedLimbSegmentGroup(
   return outerPivot;
 }
 
+/**
+ * Builds an anatomically curved muscular thoracic diaphragm dome separating the lungs/heart
+ * from the abdominal cavity.
+ */
+function createDiaphragmDomeGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.195, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.48);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    let y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Double-cupola profile (slightly higher right hepatic dome at -X, lower left dome at +X)
+    const rightDome = Math.exp(-Math.pow((x + 0.085) / 0.09, 2)) * 0.022;
+    const leftDome = Math.exp(-Math.pow((x - 0.085) / 0.09, 2)) * 0.012;
+    y = y * 0.36 + rightDome + leftDome;
+    pos.setXYZ(i, x * 1.04, y, z * 0.72);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
   selectedId,
   onSelectRegion,
@@ -274,6 +351,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
 
   const [hoverTooltip, setHoverTooltip] = useState<HoverTooltipState | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [retrySeed, setRetrySeed] = useState<number>(0);
   const [modelLoading, setModelLoading] = useState<boolean>(true);
 
   const selectedIdRef = useRef<AnatomyRegionId | null>(selectedId);
@@ -364,18 +442,13 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = detectSoftwareWebGL();
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        alpha: true,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      setWebglError('WebGL não está disponível neste navegador.');
+    const { renderer, isSoftwareGl } = createSafeWebGLRenderer();
+    if (!renderer) {
+      setModelLoading(false);
+      setWebglError('WebGL desativado ou sem contexto gráfico disponível neste navegador.');
       return;
     }
+    setWebglError(null);
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -384,7 +457,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
@@ -408,27 +481,27 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
     camera.position.copy(INITIAL_CAMERA_POS);
 
-    // Studio IBL environment map
+    // Rich Studio IBL environment map for wet serosal clearcoat & cornea reflections
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.44;
+    scene.environmentIntensity = 0.62;
     pmremGenerator.dispose();
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.065;
-    controls.minDistance = 1.05;
+    controls.minDistance = 0.95;
     controls.maxDistance = 8.4;
     controls.autoRotate = autoRotateRef.current && !isSoftwareGl;
     controls.autoRotateSpeed = 0.36;
     controls.target.copy(INITIAL_TARGET);
 
     // 3-Point Medical Museum Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight(0xf8fbff, 0xcbd5e1, 1.16);
+    const hemiLight = new THREE.HemisphereLight(0xf8fbff, 0xcbd5e1, 1.12);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff9f2, 1.52);
+    const keyLight = new THREE.DirectionalLight(0xfff9f2, 1.58);
     keyLight.position.set(4.0, 6.4, 5.2);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
@@ -444,11 +517,11 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.8);
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.86);
     fillLight.position.set(-4.8, 2.8, 3.8);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xe2e8f0, 0.78);
+    const rimLight = new THREE.DirectionalLight(0xe2e8f0, 0.85);
     rimLight.position.set(-2.0, 4.4, -5.4);
     scene.add(rimLight);
 
@@ -516,7 +589,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     const regionGroups: Partial<Record<AnatomyRegionId, THREE.Group>> = {};
     const regionMaterials: Partial<Record<AnatomyRegionId, THREE.MeshStandardMaterial[]>> = {};
 
-    const registerMat = (mat: THREE.MeshStandardMaterial, baseOpacity = 1.0) => {
+    const registerMat = <T extends THREE.MeshStandardMaterial>(mat: T, baseOpacity = 1.0): T => {
       if (!mat.userData.baseColor) mat.userData.baseColor = mat.color.clone();
       if (mat.userData.baseOpacity == null) mat.userData.baseOpacity = baseOpacity;
       if (mat.userData.baseTransparent == null) mat.userData.baseTransparent = mat.transparent;
@@ -558,31 +631,32 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     anatomyRoot.add(bodyShellGroup);
 
     // =========================================================================
-    // 0B. FULL HUMAN SKELETON LAYER (BodyParts3D 242 Named Bones CC BY-SA 2.1 JP)
+    // 0B. FULL HUMAN SKELETON LAYER (BodyParts3D 242 Bones with Periosteum Material)
     // =========================================================================
     const skeletonGroup = new THREE.Group();
     const corticalBoneMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#EAE2CE'),
-        roughness: 0.56,
-        metalness: 0.04,
-        transparent: false,
-        opacity: 1.0,
+      createMedicalOrganMaterial('bone', {
+        color: '#EAE2CE',
+        roughness: 0.54,
+        metalness: 0.03,
+        sheen: 0.16,
+        sheenColor: '#FFFBEB',
       }),
       1.0
     );
     const cartilageMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#AFC6D8'),
-        roughness: 0.4,
-        metalness: 0.05,
+      createMedicalOrganMaterial('cartilage', {
+        color: '#A5C2D7',
+        roughness: 0.34,
+        metalness: 0.04,
+        clearcoat: 0.36,
+        clearcoatRoughness: 0.25,
         transparent: true,
         opacity: 0.88,
       }),
       0.88
     );
 
-    // Lightweight immediate vertebral guide cleared once BodyParts3D GLB loads
     const skeletonPlaceholder = new THREE.Group();
     const vertPhGeo = trackGeo(new THREE.CylinderGeometry(0.03, 0.034, 0.036, 12));
     const vertPhInst = new THREE.InstancedMesh(vertPhGeo, corticalBoneMat, 18);
@@ -598,37 +672,39 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     skeletonGroup.add(skeletonPlaceholder);
     anatomyRoot.add(skeletonGroup);
 
-    const tissueBumpTex = trackTex(createOrganicTissueBumpTexture(maxAniso));
     const lymphNodeGeo = trackGeo(createBeanLymphNodeGeometry());
 
     // =========================================================================
-    // 1. SNC — CT REAL BRAIN (TotalSegmentator) + FALLBACK SCULPT
+    // 1. SNC — CT REAL BRAIN WITH 3D GYRI/SULCI & PIA MATER CLEARCOAT
     // =========================================================================
     const sncGroup = new THREE.Group();
     const brainMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#D98599'),
-        emissive: new THREE.Color('#4A1828'),
-        emissiveIntensity: 0.14,
-        roughness: 0.54,
-        metalness: 0.05,
-        bumpMap: tissueBumpTex,
-        bumpScale: 0.022,
+      createMedicalOrganMaterial('brain', {
+        color: '#D88B9A',
+        emissive: '#3F1220',
+        emissiveIntensity: 0.12,
+        roughness: 0.42,
+        metalness: 0.03,
+        clearcoat: 0.78,
+        clearcoatRoughness: 0.22,
+        sheen: 0.24,
+        sheenColor: '#FECDD3',
       }),
       1.0
     );
     const stemMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#E8BAC4'),
-        emissive: new THREE.Color('#3B1D26'),
-        emissiveIntensity: 0.1,
-        roughness: 0.64,
-        metalness: 0.04,
+      createMedicalOrganMaterial('cartilage', {
+        color: '#E6B7C1',
+        emissive: '#3B1D26',
+        emissiveIntensity: 0.08,
+        roughness: 0.48,
+        metalness: 0.03,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.3,
       }),
       1.0
     );
-    // Brainstem continuing smoothly into cervical foramen
-    const stemGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.015, 0.16, 16));
+    const stemGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.015, 0.16, 18));
     const stemMesh = new THREE.Mesh(stemGeo, stemMat);
     stemMesh.position.set(0, 1.41, 0.015);
     stemMesh.rotation.x = 0.14;
@@ -657,40 +733,69 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     regionGroups.snc = sncGroup;
 
     // =========================================================================
-    // 2. SISTEMA OCULAR (MAKEHUMAN ORBITS [±0.062, 1.517, 0.222])
+    // 2. SISTEMA OCULAR (TEXTURED SCLERA, RADIAL IRIS, GLOSSY CORNEA & MUSCLES)
     // =========================================================================
     const ocularGroup = new THREE.Group();
+    const scleraTex = trackTex(createOcularScleraTexture());
+    const irisTex = trackTex(createOcularIrisTexture());
     const scleraMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#F8FAFC'),
+      new THREE.MeshPhysicalMaterial({
+        map: scleraTex,
         roughness: 0.18,
-        metalness: 0.06,
+        metalness: 0.02,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.1,
       }),
       1.0
     );
     const irisMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#0284C7'),
-        roughness: 0.22,
-        metalness: 0.1,
+      new THREE.MeshPhysicalMaterial({
+        map: irisTex,
+        roughness: 0.24,
+        metalness: 0.05,
+        clearcoat: 0.65,
       }),
       1.0
     );
-    const pupilMat = registerMat(
+    const corneaMat = registerMat(
+      new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color('#E0F2FE'),
+        roughness: 0.04,
+        metalness: 0.05,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        transparent: true,
+        opacity: 0.32,
+      }),
+      0.32
+    );
+    const opticNerveMat = registerMat(
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#0F172A'),
-        roughness: 0.12,
-        metalness: 0.15,
+        color: new THREE.Color('#E8DCC8'),
+        roughness: 0.55,
+        metalness: 0.04,
       }),
       1.0
     );
-    const eyeGeo = trackGeo(new THREE.SphereGeometry(0.026, 20, 16));
-    const irisGeo = trackGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.006, 18));
-    irisGeo.rotateX(Math.PI / 2);
-    const pupilGeo = trackGeo(new THREE.CylinderGeometry(0.0062, 0.0062, 0.007, 14));
-    pupilGeo.rotateX(Math.PI / 2);
-    const opticGeo = trackGeo(new THREE.CylinderGeometry(0.0068, 0.0068, 0.11, 10));
+    const eyeMuscleMat = registerMat(
+      new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color('#B24558'),
+        roughness: 0.45,
+        metalness: 0.04,
+        clearcoat: 0.42,
+      }),
+      0.92
+    );
+
+    const eyeGeo = trackGeo(new THREE.SphereGeometry(0.0265, 24, 18));
+    const irisGeo = trackGeo(new THREE.CircleGeometry(0.0135, 24));
+    const corneaGeo = trackGeo(
+      new THREE.SphereGeometry(0.0155, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.46)
+    );
+    corneaGeo.rotateX(Math.PI / 2);
+    const opticGeo = trackGeo(new THREE.CylinderGeometry(0.0068, 0.0075, 0.11, 12));
     opticGeo.rotateX(Math.PI / 2);
+    const rectusGeo = trackGeo(new THREE.BoxGeometry(0.009, 0.0035, 0.068));
 
     for (const side of [-1, 1] as const) {
       const globe = new THREE.Mesh(eyeGeo, scleraMat);
@@ -698,72 +803,88 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       registerRegionMesh(globe, 'ocular');
 
       const iris = new THREE.Mesh(irisGeo, irisMat);
-      iris.position.set(side * 0.062, 1.517, 0.229);
-      registerRegionMesh(iris, 'ocular');
+      iris.position.set(side * 0.062, 1.517, 0.2315);
+      registerRegionMesh(iris, 'ocular', false);
 
-      const pupil = new THREE.Mesh(pupilGeo, pupilMat);
-      pupil.position.set(side * 0.062, 1.517, 0.23);
-      registerRegionMesh(pupil, 'ocular', false);
+      const cornea = new THREE.Mesh(corneaGeo, corneaMat);
+      cornea.position.set(side * 0.062, 1.517, 0.223);
+      registerRegionMesh(cornea, 'ocular', false);
 
-      const nerve = new THREE.Mesh(opticGeo, irisMat);
+      const nerve = new THREE.Mesh(opticGeo, opticNerveMat);
       nerve.position.set(side * 0.044, 1.512, 0.145);
       nerve.rotation.y = side * -0.26;
       registerRegionMesh(nerve, 'ocular');
 
-      ocularGroup.add(globe, iris, pupil, nerve);
+      // Superior & lateral rectus extraocular muscle ribbons
+      const supRectus = new THREE.Mesh(rectusGeo, eyeMuscleMat);
+      supRectus.position.set(side * 0.056, 1.54, 0.175);
+      supRectus.rotation.x = 0.18;
+      registerRegionMesh(supRectus, 'ocular', false);
+
+      const latRectus = new THREE.Mesh(rectusGeo, eyeMuscleMat);
+      latRectus.position.set(side * 0.083, 1.517, 0.175);
+      latRectus.rotation.z = Math.PI / 2;
+      latRectus.rotation.y = side * -0.22;
+      registerRegionMesh(latRectus, 'ocular', false);
+
+      ocularGroup.add(globe, iris, cornea, nerve, supRectus, latRectus);
     }
     anatomyRoot.add(ocularGroup);
     regionGroups.ocular = ocularGroup;
 
     // =========================================================================
-    // 3. TRATO RESPIRATÓRIO (LARINGE + TRAQUEIA + CT 5 LOBOS PULMONARES)
+    // 3. TRATO RESPIRATÓRIO (LARINGE, ANÉIS TRAQUEAIS + 5 LOBOS PULMONARES CT)
     // =========================================================================
     const respGroup = new THREE.Group();
     const tracheaMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#7FA8CE'),
-        emissive: new THREE.Color('#0C2844'),
-        emissiveIntensity: 0.16,
-        roughness: 0.44,
-        metalness: 0.08,
+      createMedicalOrganMaterial('trachea', {
+        color: '#A3C0D8',
+        emissive: '#0F2B46',
+        emissiveIntensity: 0.12,
+        roughness: 0.38,
+        metalness: 0.04,
+        clearcoat: 0.56,
+        clearcoatRoughness: 0.24,
       }),
       1.0
     );
     const lungMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#D87285'),
-        emissive: new THREE.Color('#4C1D28'),
-        emissiveIntensity: 0.15,
-        roughness: 0.58,
-        metalness: 0.04,
-        bumpMap: tissueBumpTex,
-        bumpScale: 0.014,
+      createMedicalOrganMaterial('lung', {
+        color: '#D87587',
+        emissive: '#4A1824',
+        emissiveIntensity: 0.12,
+        roughness: 0.46,
+        metalness: 0.03,
+        clearcoat: 0.68,
+        clearcoatRoughness: 0.24,
+        sheen: 0.26,
+        sheenColor: '#FECDD3',
       }),
       1.0
     );
 
-    // Upper airway (Oropharynx/Larynx/Upper Trachea rings above thoracic inlet)
-    const larynxGeo = trackGeo(new THREE.CylinderGeometry(0.032, 0.025, 0.075, 20));
+    // Sculpted Thyroid & Cricoid Laryngeal Cartilages
+    const larynxGeo = trackGeo(new THREE.CylinderGeometry(0.032, 0.025, 0.072, 22));
     const larynxMesh = new THREE.Mesh(larynxGeo, tracheaMat);
-    larynxMesh.position.set(0, 1.24, 0.085);
+    larynxMesh.position.set(0, 1.245, 0.086);
     registerRegionMesh(larynxMesh, 'respiratorio');
 
-    const upperTracheaGeo = trackGeo(new THREE.CylinderGeometry(0.021, 0.021, 0.24, 20));
+    const upperTracheaGeo = trackGeo(new THREE.CylinderGeometry(0.021, 0.021, 0.25, 22));
     const upperTracheaMesh = new THREE.Mesh(upperTracheaGeo, tracheaMat);
     upperTracheaMesh.position.set(-0.008, 1.1, 0.088);
     registerRegionMesh(upperTracheaMesh, 'respiratorio');
 
-    const ringGeo = trackGeo(new THREE.TorusGeometry(0.024, 0.0044, 8, 20));
+    const ringGeo = trackGeo(new THREE.TorusGeometry(0.0235, 0.0046, 10, 22));
     ringGeo.rotateX(Math.PI / 2);
-    for (let i = 0; i < 6; i++) {
-      const ring = new THREE.Mesh(ringGeo, tracheaMat);
-      ring.position.set(-0.008, 1.0 + i * 0.034, 0.088);
+    for (let i = 0; i < 8; i++) {
+      const ring = new THREE.Mesh(ringGeo, cartilageMat);
+      ring.position.set(-0.008, 0.965 + i * 0.031, 0.088);
       registerRegionMesh(ring, 'respiratorio', false);
       respGroup.add(ring);
     }
     respGroup.add(larynxMesh, upperTracheaMesh);
 
-    // Fallback sculpted lungs until CT TotalSegmentator GLB finishes mounting
+    // Sculpted fallback lungs until TotalSegmentator CT GLB finishes loading
     const lungsFallbackGroup = new THREE.Group();
     const rightLungFb = new THREE.Mesh(
       trackGeo(createSculptedLungGeometry('right').scale(0.84, 0.8, 0.8)),
@@ -787,83 +908,173 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     regionGroups.respiratorio = respGroup;
 
     // =========================================================================
-    // 3B. CARDIOVASCULAR CT CONTEXT (HEART + GREAT VESSELS inside 'orgaos')
+    // 3B. CARDIOVASCULAR + DIAPHRAGM THORACIC CONTEXT (inside 'orgaos')
     // =========================================================================
     const vascularContextGroup = new THREE.Group();
     const heartMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#A83248'),
-        emissive: new THREE.Color('#3F0E1B'),
-        emissiveIntensity: 0.14,
-        roughness: 0.46,
-        metalness: 0.06,
+      createMedicalOrganMaterial('heart', {
+        color: '#AD2D40',
+        emissive: '#3D0C18',
+        emissiveIntensity: 0.12,
+        roughness: 0.36,
+        metalness: 0.04,
+        clearcoat: 0.86,
+        clearcoatRoughness: 0.18,
       }),
-      0.95
+      0.98
     );
     const arteryMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#B43A4A'),
-        roughness: 0.48,
-        metalness: 0.06,
+      createMedicalOrganMaterial('artery', {
+        color: '#B83042',
+        emissive: '#3A0A14',
+        emissiveIntensity: 0.1,
+        roughness: 0.4,
+        metalness: 0.04,
+        clearcoat: 0.56,
+        clearcoatRoughness: 0.28,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.92,
       }),
-      0.88
+      0.92
     );
     const veinMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#3B6D96'),
-        roughness: 0.48,
-        metalness: 0.06,
+      createMedicalOrganMaterial('vein', {
+        color: '#2E6292',
+        emissive: '#0B1F36',
+        emissiveIntensity: 0.1,
+        roughness: 0.4,
+        metalness: 0.04,
+        clearcoat: 0.56,
+        clearcoatRoughness: 0.28,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.92,
       }),
-      0.88
+      0.92
     );
+    const diaphragmMat = registerMat(
+      createMedicalOrganMaterial('diaphragm', {
+        color: '#B85460',
+        roughness: 0.48,
+        metalness: 0.03,
+        clearcoat: 0.42,
+        clearcoatRoughness: 0.32,
+        transparent: true,
+        opacity: 0.86,
+      }),
+      0.86
+    );
+
+    const diaphragmMesh = new THREE.Mesh(
+      trackGeo(createDiaphragmDomeGeometry()),
+      diaphragmMat
+    );
+    diaphragmMesh.material.side = THREE.DoubleSide;
+    diaphragmMesh.position.set(0, 0.59, 0.075);
+    diaphragmMesh.renderOrder = 1;
+
     const ctHeartPivot = new THREE.Group();
     const ctVesselsPivot = new THREE.Group();
-    vascularContextGroup.add(ctHeartPivot, ctVesselsPivot);
+    vascularContextGroup.add(diaphragmMesh, ctHeartPivot, ctVesselsPivot);
     anatomyRoot.add(vascularContextGroup);
 
     // =========================================================================
-    // 4. LINFONODOS CERVICAIS E SUBMANDIBULARES
+    // 4-5-7. LINFONODOS TWO-LAYER (CÓRTEX INTERNO + CÁPSULA BRILHANTE + VÁLVULAS)
     // =========================================================================
-    const cervicalGroup = new THREE.Group();
-    const cervicalNodeMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#14B8A6'),
-        emissive: new THREE.Color('#064E3B'),
-        emissiveIntensity: 0.28,
-        roughness: 0.34,
-        metalness: 0.1,
-      }),
-      1.0
-    );
-    const lymphVesselMat = registerMat(
-      new THREE.MeshStandardMaterial({
+    const lymphCapsuleMat = registerMat(
+      new THREE.MeshPhysicalMaterial({
         color: new THREE.Color('#5EEAD4'),
         emissive: new THREE.Color('#0F766E'),
-        emissiveIntensity: 0.34,
-        roughness: 0.4,
-        metalness: 0.08,
+        emissiveIntensity: 0.18,
+        roughness: 0.2,
+        metalness: 0.04,
+        clearcoat: 0.82,
+        clearcoatRoughness: 0.16,
+        transparent: true,
+        opacity: 0.44,
+      }),
+      0.44
+    );
+    const lymphVesselMat = registerMat(
+      new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color('#5EEAD4'),
+        emissive: new THREE.Color('#0F766E'),
+        emissiveIntensity: 0.32,
+        roughness: 0.34,
+        metalness: 0.06,
+        clearcoat: 0.5,
       }),
       0.94
     );
+    const valveBeadGeo = trackGeo(new THREE.SphereGeometry(0.0082, 10, 8));
+    valveBeadGeo.scale(1.0, 1.35, 1.0);
 
-    for (const side of [-1, 1] as const) {
-      const vesselCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 0.075, 1.35, 0.1),
-        new THREE.Vector3(side * 0.088, 1.26, 0.06),
-        new THREE.Vector3(side * 0.092, 1.17, 0.055),
-        new THREE.Vector3(side * 0.135, 1.09, 0.07),
-      ]);
+    const addLymphaticVesselWithValves = (
+      parent: THREE.Group,
+      points: THREE.Vector3[],
+      regionId: AnatomyRegionId,
+      valveMat: THREE.MeshStandardMaterial
+    ) => {
+      const curve = new THREE.CatmullRomCurve3(points);
       const vesselMesh = new THREE.Mesh(
-        trackGeo(new THREE.TubeGeometry(vesselCurve, 24, 0.0058, 8, false)),
+        trackGeo(new THREE.TubeGeometry(curve, 26, 0.0056, 8, false)),
         lymphVesselMat
       );
-      registerRegionMesh(vesselMesh, 'cervical', false);
-      cervicalGroup.add(vesselMesh);
+      registerRegionMesh(vesselMesh, regionId, false);
+      parent.add(vesselMesh);
 
+      for (const t of [0.22, 0.5, 0.78]) {
+        const pt = curve.getPointAt(t);
+        const bead = new THREE.Mesh(valveBeadGeo, valveMat);
+        bead.position.copy(pt);
+        registerRegionMesh(bead, regionId, false);
+        parent.add(bead);
+      }
+    };
+
+    const addTwoLayerLymphNode = (
+      parent: THREE.Group,
+      coords: [number, number, number],
+      scale: number,
+      coreMat: THREE.MeshStandardMaterial,
+      regionId: AnatomyRegionId
+    ) => {
+      const core = new THREE.Mesh(lymphNodeGeo, coreMat);
+      core.position.set(coords[0], coords[1], coords[2]);
+      core.scale.setScalar(scale * 0.76);
+      registerRegionMesh(core, regionId);
+
+      const capsule = new THREE.Mesh(lymphNodeGeo, lymphCapsuleMat);
+      capsule.position.set(coords[0], coords[1], coords[2]);
+      capsule.scale.setScalar(scale * 1.05);
+      registerRegionMesh(capsule, regionId, false);
+
+      parent.add(core, capsule);
+    };
+
+    // 4. LINFONODOS CERVICAIS E SUBMANDIBULARES
+    const cervicalGroup = new THREE.Group();
+    const cervicalNodeMat = registerMat(
+      new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color('#0F766E'),
+        emissive: new THREE.Color('#042F2E'),
+        emissiveIntensity: 0.25,
+        roughness: 0.36,
+        metalness: 0.06,
+      }),
+      1.0
+    );
+    for (const side of [-1, 1] as const) {
+      addLymphaticVesselWithValves(
+        cervicalGroup,
+        [
+          new THREE.Vector3(side * 0.075, 1.35, 0.1),
+          new THREE.Vector3(side * 0.088, 1.26, 0.06),
+          new THREE.Vector3(side * 0.092, 1.17, 0.055),
+          new THREE.Vector3(side * 0.135, 1.09, 0.07),
+        ],
+        'cervical',
+        cervicalNodeMat
+      );
       const nodeCoords: Array<[number, number, number]> = [
         [side * 0.072, 1.34, 0.105],
         [side * 0.092, 1.29, 0.072],
@@ -872,46 +1083,37 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         [side * 0.105, 1.12, 0.065],
         [side * 0.145, 1.09, 0.075],
       ];
-      for (const [nx, ny, nz] of nodeCoords) {
-        const node = new THREE.Mesh(lymphNodeGeo, cervicalNodeMat);
-        node.position.set(nx, ny, nz);
-        node.scale.setScalar(0.95);
-        registerRegionMesh(node, 'cervical');
-        cervicalGroup.add(node);
+      for (const nc of nodeCoords) {
+        addTwoLayerLymphNode(cervicalGroup, nc, 0.95, cervicalNodeMat, 'cervical');
       }
     }
     anatomyRoot.add(cervicalGroup);
     regionGroups.cervical = cervicalGroup;
 
-    // =========================================================================
     // 5. LINFONODOS AXILARES
-    // =========================================================================
     const axilarGroup = new THREE.Group();
     const axilarNodeMat = registerMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: new THREE.Color('#0D9488'),
-        emissive: new THREE.Color('#064E3B'),
-        emissiveIntensity: 0.28,
-        roughness: 0.34,
-        metalness: 0.1,
+        emissive: new THREE.Color('#042F2E'),
+        emissiveIntensity: 0.25,
+        roughness: 0.36,
+        metalness: 0.06,
       }),
       1.0
     );
-
     for (const side of [-1, 1] as const) {
-      const ductCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 0.15, 1.08, 0.075),
-        new THREE.Vector3(side * 0.24, 1.03, 0.06),
-        new THREE.Vector3(side * 0.31, 0.96, 0.045),
-        new THREE.Vector3(side * 0.41, 0.89, 0.03),
-      ]);
-      const ductMesh = new THREE.Mesh(
-        trackGeo(new THREE.TubeGeometry(ductCurve, 22, 0.0058, 8, false)),
-        lymphVesselMat
+      addLymphaticVesselWithValves(
+        axilarGroup,
+        [
+          new THREE.Vector3(side * 0.15, 1.08, 0.075),
+          new THREE.Vector3(side * 0.24, 1.03, 0.06),
+          new THREE.Vector3(side * 0.31, 0.96, 0.045),
+          new THREE.Vector3(side * 0.41, 0.89, 0.03),
+        ],
+        'axilar',
+        axilarNodeMat
       );
-      registerRegionMesh(ductMesh, 'axilar', false);
-      axilarGroup.add(ductMesh);
-
       const axCoords: Array<[number, number, number]> = [
         [side * 0.26, 1.01, 0.065],
         [side * 0.3, 0.98, 0.048],
@@ -919,19 +1121,15 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         [side * 0.29, 0.92, 0.042],
         [side * 0.34, 0.91, 0.04],
       ];
-      for (const [nx, ny, nz] of axCoords) {
-        const node = new THREE.Mesh(lymphNodeGeo, axilarNodeMat);
-        node.position.set(nx, ny, nz);
-        node.scale.setScalar(1.02);
-        registerRegionMesh(node, 'axilar');
-        axilarGroup.add(node);
+      for (const ac of axCoords) {
+        addTwoLayerLymphNode(axilarGroup, ac, 1.02, axilarNodeMat, 'axilar');
       }
     }
     anatomyRoot.add(axilarGroup);
     regionGroups.axilar = axilarGroup;
 
     // =========================================================================
-    // 6. SISTEMA TEGUMENTAR (28 LESÕES 3D MORFÁVEIS EM SHADER GLSL)
+    // 6. SISTEMA TEGUMENTAR (PELE + 28 LESÕES 3D MORFÁVEIS EM SHADER GLSL)
     // =========================================================================
     const tegumentoGroup = new THREE.Group();
     const morphLesionGeo = trackGeo(createMorphableLesionDomeGeometry(16, 24));
@@ -981,41 +1179,39 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     // =========================================================================
     const inguinalGroup = new THREE.Group();
     const inguinalNodeMat = registerMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#10B981'),
-        emissive: new THREE.Color('#064E3B'),
-        emissiveIntensity: 0.26,
-        roughness: 0.34,
-        metalness: 0.1,
+      new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color('#047857'),
+        emissive: new THREE.Color('#022C22'),
+        emissiveIntensity: 0.24,
+        roughness: 0.36,
+        metalness: 0.06,
       }),
       1.0
     );
 
-    const centralTrunkCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 1.05, 0.03),
-      new THREE.Vector3(-0.012, 0.68, 0.04),
-      new THREE.Vector3(0, 0.34, 0.07),
-    ]);
-    const centralTrunkMesh = new THREE.Mesh(
-      trackGeo(new THREE.TubeGeometry(centralTrunkCurve, 24, 0.006, 8, false)),
-      lymphVesselMat
+    addLymphaticVesselWithValves(
+      inguinalGroup,
+      [
+        new THREE.Vector3(0, 1.05, 0.03),
+        new THREE.Vector3(-0.012, 0.68, 0.04),
+        new THREE.Vector3(0, 0.34, 0.07),
+      ],
+      'inguinal',
+      inguinalNodeMat
     );
-    registerRegionMesh(centralTrunkMesh, 'inguinal', false);
-    inguinalGroup.add(centralTrunkMesh);
 
     for (const side of [-1, 1] as const) {
-      const ingCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0.34, 0.07),
-        new THREE.Vector3(side * 0.11, 0.22, 0.12),
-        new THREE.Vector3(side * 0.18, 0.11, 0.145),
-        new THREE.Vector3(side * 0.22, -0.08, 0.12),
-      ]);
-      const ingMesh = new THREE.Mesh(
-        trackGeo(new THREE.TubeGeometry(ingCurve, 22, 0.0058, 8, false)),
-        lymphVesselMat
+      addLymphaticVesselWithValves(
+        inguinalGroup,
+        [
+          new THREE.Vector3(0, 0.34, 0.07),
+          new THREE.Vector3(side * 0.11, 0.22, 0.12),
+          new THREE.Vector3(side * 0.18, 0.11, 0.145),
+          new THREE.Vector3(side * 0.22, -0.08, 0.12),
+        ],
+        'inguinal',
+        inguinalNodeMat
       );
-      registerRegionMesh(ingMesh, 'inguinal', false);
-      inguinalGroup.add(ingMesh);
 
       const ingCoords: Array<[number, number, number]> = [
         [side * 0.11, 0.22, 0.135],
@@ -1024,12 +1220,8 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         [side * 0.155, 0.09, 0.148],
         [side * 0.19, 0.04, 0.142],
       ];
-      for (const [nx, ny, nz] of ingCoords) {
-        const node = new THREE.Mesh(lymphNodeGeo, inguinalNodeMat);
-        node.position.set(nx, ny, nz);
-        node.scale.setScalar(1.04);
-        registerRegionMesh(node, 'inguinal');
-        inguinalGroup.add(node);
+      for (const ic of ingCoords) {
+        addTwoLayerLymphNode(inguinalGroup, ic, 1.04, inguinalNodeMat, 'inguinal');
       }
     }
     anatomyRoot.add(inguinalGroup);
@@ -1040,24 +1232,26 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     // =========================================================================
     const anogenitalGroup = new THREE.Group();
     const anogenitalMat = registerMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: new THREE.Color('#E11D48'),
         emissive: new THREE.Color('#881337'),
-        emissiveIntensity: 0.32,
-        roughness: 0.36,
-        metalness: 0.08,
+        emissiveIntensity: 0.3,
+        roughness: 0.32,
+        metalness: 0.05,
+        clearcoat: 0.6,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.44,
       }),
-      0.42
+      0.44
     );
     const anogenitalRingMat = registerMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: new THREE.Color('#FB7185'),
         emissive: new THREE.Color('#9F1239'),
-        emissiveIntensity: 0.48,
-        roughness: 0.3,
-        metalness: 0.12,
+        emissiveIntensity: 0.46,
+        roughness: 0.26,
+        metalness: 0.08,
+        clearcoat: 0.65,
         transparent: true,
         opacity: 0.85,
       }),
@@ -1082,7 +1276,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     regionGroups.anogenital = anogenitalGroup;
 
     // =========================================================================
-    // ASYNC REAL MEDICAL 3D MODEL LOADING (BodyShell, Skeleton, Brain, Lungs, Heart, Vessels)
+    // ASYNC REAL MEDICAL 3D MODEL LOADING
     // =========================================================================
     let disposed = false;
     const dracoLoader = new DRACOLoader();
@@ -1107,8 +1301,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         // Proceed cleanly even if MeshoptDecoder init is skipped
       }
 
-      const loadGltf = (url: string) =>
-        gltfLoader.loadAsync(url).catch(() => null);
+      const loadGltf = (url: string) => gltfLoader.loadAsync(url).catch(() => null);
 
       const [bodyGltf, skelGltf, brainGltf, lungsGltf, heartGltf, vesselsGltf] =
         await Promise.all([
@@ -1127,7 +1320,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         return;
       }
 
-      // 1. Mount MakeHuman Body Shell
       if (bodyGltf) {
         bodyGltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
@@ -1142,7 +1334,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         });
       }
 
-      // 2. Mount 242-Bone BodyParts3D Skeleton with Articulated Limb Registration
       if (skelGltf) {
         skeletonPlaceholder.visible = false;
         const axialSubGroup = new THREE.Group();
@@ -1188,7 +1379,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
           }
         });
 
-        // Clean original scene geometries we cloned from
         disposeGltfScene(skelGltf.scene);
 
         const segmentConfigs: LimbSegmentConfig[] = [];
@@ -1246,7 +1436,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         }
       }
 
-      // 3. Mount CT Brain (TotalSegmentator) inside SNC Region
       if (brainGltf) {
         sncFallbackGroup.visible = false;
         const brainPivot = new THREE.Group();
@@ -1266,7 +1455,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         sncGroup.add(brainPivot);
       }
 
-      // 4. Mount CT Lungs (5 Lobes + Trachea, TotalSegmentator) inside Respiratorio Region
       if (lungsGltf) {
         lungsFallbackGroup.visible = false;
         ctLungsPivot.position.set(0, 0.615, 0.075);
@@ -1286,7 +1474,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         disposeGltfScene(lungsGltf.scene);
       }
 
-      // 5. Mount CT Heart (TotalSegmentator) inside Vascular Context
       if (heartGltf) {
         ctHeartPivot.position.set(0.022, 0.665, 0.105);
         ctHeartPivot.scale.setScalar(1.32);
@@ -1303,7 +1490,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         disposeGltfScene(heartGltf.scene);
       }
 
-      // 6. Mount CT Aorta & Great Vessels (TotalSegmentator) inside Vascular Context
       if (vesselsGltf) {
         ctVesselsPivot.position.set(0.004, 0.11, 0.055);
         ctVesselsPivot.scale.set(1.36, 1.52, 1.32);
@@ -1405,7 +1591,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       shadowMat.opacity = isDark ? 0.82 : 0.65;
       hemiLight.intensity = isDark ? 1.04 : 1.18;
       rimLight.color.set(isDark ? 0x7dd3fc : 0xe2e8f0);
-      rimLight.intensity = isDark ? 1.08 : 0.74;
+      rimLight.intensity = isDark ? 1.08 : 0.78;
 
       sagitalPlane.visible = activePlanesRef.current.sagital;
       frontalPlane.visible = activePlanesRef.current.frontal;
@@ -1417,7 +1603,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         const mats = regionMaterials[r.id] ?? [];
         const isSel = sel === r.id;
         const isHov = hoveredId === r.id;
-        const lift = isSel ? 0.26 : isHov ? 0.14 : 0;
+        const lift = isSel ? 0.24 : isHov ? 0.14 : 0;
 
         for (const mat of mats) {
           const baseColor = mat.userData.baseColor as THREE.Color | undefined;
@@ -1486,7 +1672,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     controls.addEventListener('start', onControlStart);
 
     // =========================================================================
-    // RAYCASTING (LAYER 1 ONLY, RESPECTS LAYER/INSPECTION VISIBILITY)
+    // RAYCASTING (LAYER 1 ONLY)
     // =========================================================================
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
@@ -1592,7 +1778,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
 
-    // ResizeObserver
     let viewportW = width;
     let viewportH = height;
     const resizeObserver = new ResizeObserver((entries) => {
@@ -1609,9 +1794,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     });
     resizeObserver.observe(container);
 
-    // =========================================================================
-    // ANIMATION LOOP: DAMPED DISSECTION OPACITIES + LEADER-LINE MARGIN CALLOUTS
-    // =========================================================================
     let frameId = 0;
     let explodeCurrent = explodeTargetRef.current;
     let phaseCurrent = lesionPhaseRef.current;
@@ -1642,7 +1824,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
     const clock = new THREE.Clock();
 
     function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const gl = renderer!.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       if (!sync) {
@@ -1686,7 +1868,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       const mode = inspectionModeRef.current;
       const isLesionMode = skinViewModeRef.current === 'fases_lesao';
 
-      // Hide labels if disabled or viewport too tiny
       if (!labelsOn || viewportW < 280) {
         for (const r of ANATOMY_REGIONS) {
           const btn = labelRefs.current[r.id];
@@ -1699,7 +1880,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         return;
       }
 
-      // Compute projected body spine X so left/right sides adapt smoothly to orbit
       _bodyCenterProj.set(0, 0.55, 0.05).applyMatrix4(anatomyRoot.matrixWorld).project(camera);
       const bodyCenterScreenX = (_bodyCenterProj.x * 0.5 + 0.5) * viewportW;
 
@@ -1746,7 +1926,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         _worldPos.set(r.labelAnchor[0], r.labelAnchor[1], r.labelAnchor[2]);
         if (grp) _worldPos.add(grp.position);
 
-        // Determine gentle dimming if behind body relative to camera
         _toAnchor.copy(_worldPos).sub(controls.target);
         const backOccluded = _toAnchor.dot(_camDir) > 0.16 && r.id !== sel;
 
@@ -1774,8 +1953,8 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
           id: r.id,
           anchorX: ax,
           anchorY: ay,
-          idealY: THREE.MathUtils.clamp(ay, 84, viewportH - 86),
-          resolvedY: THREE.MathUtils.clamp(ay, 84, viewportH - 86),
+          idealY: THREE.MathUtils.clamp(ay, 78, viewportH - 80),
+          resolvedY: THREE.MathUtils.clamp(ay, 78, viewportH - 80),
           side,
           dimmed: backOccluded || Boolean(sel && mode === 'raiox' && r.id !== sel),
         };
@@ -1786,9 +1965,9 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       const resolveVerticalStack = (items: ProjectedCallout[]) => {
         if (items.length === 0) return;
         items.sort((a, b) => a.idealY - b.idealY);
-        const minY = 82;
-        const maxY = Math.max(120, viewportH - 86);
-        const gap = viewportH < 680 ? 30 : 36;
+        const minY = 76;
+        const maxY = Math.max(120, viewportH - 80);
+        const gap = viewportH < 640 ? 28 : 35;
 
         items[0].resolvedY = Math.max(minY, items[0].idealY);
         for (let i = 1; i < items.length; i++) {
@@ -1808,7 +1987,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
 
       const renderColumn = (items: ProjectedCallout[]) => {
         const isCompact = viewportW < 720;
-        const spread = isCompact ? 76 : Math.min(235, Math.max(145, viewportW * 0.165));
+        const spread = isCompact ? 74 : Math.min(235, Math.max(142, viewportW * 0.165));
 
         for (const item of items) {
           const btn = labelRefs.current[item.id];
@@ -1819,7 +1998,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
           let labelEdgeX: number;
           if (item.side === 'left') {
             const desiredRightEdge = Math.min(
-              item.anchorX - 28,
+              item.anchorX - 26,
               bodyCenterScreenX - spread
             );
             const pillEstWidth = isCompact ? 116 : 158;
@@ -1831,7 +2010,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
             )}px, 0) translate(-100%, -50%)`;
           } else {
             const desiredLeftEdge = Math.max(
-              item.anchorX + 28,
+              item.anchorX + 26,
               bodyCenterScreenX + spread
             );
             const pillEstWidth = isCompact ? 116 : 158;
@@ -1888,7 +2067,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         dt
       );
 
-      // Damp 4 Layer Dissection Opacities
       const lStates = layerStatesRef.current;
       (['pele', 'esqueleto', 'orgaos', 'linfatico'] as AnatomyLayerId[]).forEach((lid) => {
         const cfg = lStates[lid];
@@ -1899,7 +2077,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       const sel = selectedIdRef.current;
       const mode = inspectionModeRef.current;
 
-      // Target inspection multipliers when an organ is actively selected in Raio-X or Isolar
       const targetSkelMult = sel
         ? mode === 'isolar'
           ? 0
@@ -1932,7 +2109,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       vesselsInspectMult = THREE.MathUtils.damp(vesselsInspectMult, targetVessMult, 8.0, dt);
       peleInspectMult = THREE.MathUtils.damp(peleInspectMult, targetPeleMult, 8.0, dt);
 
-      // Update Outer Skin Shell
       const effectivePeleOp = isLesionMode
         ? Math.max(0.92, layerOpacityCurrent.pele)
         : layerOpacityCurrent.pele * peleInspectMult;
@@ -1943,22 +2119,20 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       bodyShellMat.uniforms.uDarkStudio.value = darkStudioCurrent;
       bodyShellMat.uniforms.uOpacityScale.value = effectivePeleOp;
 
-      // Update Skeleton Layer (hide in lesion skin closeup if layer opacity=0)
       const effectiveSkelOp =
         (isLesionMode ? 0.15 : 1.0) * layerOpacityCurrent.esqueleto * skeletonInspectMult;
       skeletonGroup.visible = effectiveSkelOp > 0.015;
       applyMatAlpha(corticalBoneMat, effectiveSkelOp);
       applyMatAlpha(cartilageMat, effectiveSkelOp);
 
-      // Update Cardiovascular CT Context inside Organs layer
       const effectiveVessOp =
         (isLesionMode ? 0.0 : 1.0) * layerOpacityCurrent.orgaos * vesselsInspectMult;
       vascularContextGroup.visible = effectiveVessOp > 0.015;
       applyMatAlpha(heartMat, effectiveVessOp);
       applyMatAlpha(arteryMat, effectiveVessOp);
       applyMatAlpha(veinMat, effectiveVessOp);
+      applyMatAlpha(diaphragmMat, effectiveVessOp);
 
-      // Update 8 Clinical Regions
       const vis = visibilityRef.current;
       for (const r of ANATOMY_REGIONS) {
         let targetR = vis[r.id] !== false ? layerOpacityCurrent[r.layerId] : 0;
@@ -1990,15 +2164,15 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
       progressionLesionMat.uniforms.uTime.value = elapsedTotal;
       progressionLesionMat.uniforms.uOpacity.value = skinModeCurrent * tegEff;
 
-      // Subtle physiological micro-motion (Lungs breathing + Cardiac beat)
       if (!isSoftwareGl) {
-        const breath = 1.0 + Math.sin(elapsedTotal * 1.45) * 0.012;
+        const breathPhase = Math.sin(elapsedTotal * 1.45);
+        const breath = 1.0 + breathPhase * 0.013;
         ctLungsPivot.scale.set(1.38 * breath, 1.44, 1.32 * breath);
-        const beat = 1.0 + Math.pow(Math.max(0, Math.sin(elapsedTotal * 3.8)), 4) * 0.022;
+        diaphragmMesh.position.y = 0.59 - breathPhase * 0.008;
+        const beat = 1.0 + Math.pow(Math.max(0, Math.sin(elapsedTotal * 3.8)), 4) * 0.024;
         ctHeartPivot.scale.setScalar(1.32 * beat);
       }
 
-      // Damped Exploded View separation
       explodeCurrent = THREE.MathUtils.damp(explodeCurrent, explodeTargetRef.current, 6.2, dt);
       for (const r of ANATOMY_REGIONS) {
         const grp = regionGroups[r.id];
@@ -2007,7 +2181,6 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         grp.position.copy(_explodeVec).multiplyScalar(explodeCurrent);
       }
 
-      // Smooth damped camera transition
       if (isCameraAnimating) {
         const k = 1 - Math.exp(-5.8 * dt);
         camera.position.lerp(desiredCamPos, k);
@@ -2059,9 +2232,17 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [retrySeed]);
 
   const isDark = studioTheme === 'dark';
+
+  // Pick a crisp OpenStax plate for the interactive 2D fallback when WebGL is disabled
+  const fallbackPlateSrc =
+    skinViewMode === 'fases_lesao'
+      ? '/assets/anatomy/openstax_501_skin.jpg'
+      : selectedId === 'respiratorio'
+        ? '/assets/anatomy/openstax_2301_respiratory.jpg'
+        : '/assets/anatomy/openstax_2201_lymphatic.jpg';
 
   return (
     <div
@@ -2094,7 +2275,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         </div>
       )}
 
-      {/* Organized Margin SVG Elbow Leader Lines + Clickable Callouts (Zero backdrop-blur over WebGL) */}
+      {/* Organized Margin SVG Elbow Leader Lines + Clickable Callouts */}
       {!webglError && (
         <div
           className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
@@ -2167,7 +2348,7 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
                 >
                   {r.number}
                 </span>
-                <span className="truncate max-w-[140px]">{r.shortLabel}</span>
+                <span className="max-w-[140px] truncate">{r.shortLabel}</span>
               </button>
             );
           })}
@@ -2197,11 +2378,55 @@ export const HumanAnatomyScene: React.FC<HumanAnatomySceneProps> = ({
         </div>
       )}
 
+      {/* Interactive 2D Medical Atlas Fallback when WebGL is disabled in the browser */}
       {webglError && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center p-6">
-          <div className="max-w-md rounded-2xl border border-[#CBD5E1] bg-white p-6 text-center shadow-lg">
-            <h3 className="text-lg font-semibold text-[#0F172A]">Visualização 3D indisponível</h3>
-            <p className="mt-2 text-sm text-[#475569]">{webglError}</p>
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-4 pt-16 pb-16">
+          <div className="relative flex h-full max-h-[540px] w-full max-w-[460px] items-center justify-center overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white p-3 shadow-xl">
+            <img
+              src={fallbackPlateSrc}
+              alt="Prancha anatômica interativa (OpenStax CC BY 3.0)"
+              className="h-full w-full object-contain"
+            />
+            {ANATOMY_REGIONS.map((region) => {
+              const isVis = visibility[region.id] !== false;
+              if (!isVis) return null;
+              const isActive = selectedId === region.id;
+              return (
+                <button
+                  key={region.id}
+                  type="button"
+                  onClick={() => onSelectRegion(region.id)}
+                  title={region.name}
+                  style={{
+                    left: `${region.coords.left}%`,
+                    top: `${region.coords.top}%`,
+                    backgroundColor: region.colorHex,
+                  }}
+                  className={`absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white font-mono text-[10px] font-bold text-white shadow-md transition-transform hover:scale-115 ${
+                    isActive ? 'scale-125 ring-2 ring-[#0052A3]' : ''
+                  }`}
+                >
+                  {region.number}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className={`mt-2.5 flex flex-wrap items-center justify-center gap-2 rounded-xl border px-3 py-1.5 text-[11px] shadow-md ${
+              isDark
+                ? 'border-slate-700/80 bg-[#0F172A]/95 text-slate-300'
+                : 'border-[#CBD5E1] bg-white/95 text-[#334155]'
+            }`}
+          >
+            <span>Modo interativo 2D ({webglError})</span>
+            <button
+              type="button"
+              onClick={() => setRetrySeed((s) => s + 1)}
+              className="rounded-md bg-[#0052A3] px-2 py-0.5 font-semibold text-white hover:bg-[#003E7E]"
+            >
+              Tentar 3D novamente
+            </button>
           </div>
         </div>
       )}
