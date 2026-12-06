@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AnatomyAtlasView } from './components/AnatomyAtlasView';
 import { BiostatisticsView } from './components/BiostatisticsView';
 import { ClassroomModal } from './components/ClassroomModal';
 import { ClassroomPageView } from './components/ClassroomPageView';
@@ -132,6 +133,10 @@ export default function App() {
       )}
 
       {activeSection === 'virus' && <VirusView onShareToClassroom={ownerShareHandler} />}
+
+      {activeSection === 'anatomia' && (
+        <AnatomyAtlasView isOwner={isOwner} onShareToClassroom={ownerShareHandler} />
+      )}
 
       {activeSection === 'dados' && (
         <>

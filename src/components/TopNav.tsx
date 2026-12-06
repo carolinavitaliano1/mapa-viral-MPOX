@@ -14,6 +14,7 @@ export type ActiveSection =
   | 'turma'
   | 'mapa'
   | 'virus'
+  | 'anatomia'
   | 'dados'
   | 'prevencao';
 
@@ -34,6 +35,7 @@ const NAV_ITEMS: { id: ActiveSection; label: string }[] = [
   { id: 'turma', label: 'Sala Virtual' },
   { id: 'mapa', label: 'Atlas 3D' },
   { id: 'virus', label: 'Vírus 3D' },
+  { id: 'anatomia', label: 'Anatomia' },
   { id: 'dados', label: 'Bioestatística' },
   { id: 'prevencao', label: 'Prevenção & SUS' },
 ];
@@ -70,7 +72,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 
         {/* Zone 2: Concise single-line navigation links including Sala Virtual */}
         <nav
-          className="hidden lg:flex items-center gap-5 xl:gap-6"
+          className="hidden lg:flex items-center gap-4 xl:gap-6"
           aria-label="Seções principais"
         >
           {NAV_ITEMS.map((item) => {

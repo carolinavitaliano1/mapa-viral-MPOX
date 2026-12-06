@@ -10,6 +10,7 @@ import {
   GraduationCap,
   Microscope,
   ShieldCheck,
+  Stethoscope,
 } from 'lucide-react';
 import { LiveMpoxController } from '../hooks/useLiveMpoxData';
 import {
@@ -128,8 +129,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
       icon: Microscope,
     },
     {
-      id: 'dados',
+      id: 'anatomia',
       index: '04.',
+      meta: 'Corpo Humano 3D · 8 Sistemas · OpenStax CC BY 3.0',
+      title: 'Atlas de Anatomia 3D',
+      description:
+        'Corpo humano interativo em 3D com planos anatômicos, vista explodida e pranchas científicas OpenStax: lesões cutâneas em 5 fases, cadeias linfonodais ("ínguas"), pulmões e diagnóstico diferencial.',
+      cta: 'Explorar Anatomia 3D',
+      accentColor: 'text-[#0052A3]',
+      icon: Stethoscope,
+    },
+    {
+      id: 'dados',
+      index: '05.',
       meta: 'OMS em tempo real · UFs no SUS · Calculadora',
       title: 'Dados & Bioestatística',
       description:
@@ -140,7 +152,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     },
     {
       id: 'prevencao',
-      index: '05.',
+      index: '06.',
       meta: 'Trilha Interativa · Fiocruz · Ministério da Saúde · ANVISA',
       title: 'Prevenção & SUS',
       description:

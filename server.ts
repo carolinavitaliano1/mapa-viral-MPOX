@@ -548,6 +548,138 @@ async function startServer() {
   app.post('/api/care-trail', express.json({ limit: '15mb' }), handleSaveCareTrail);
   app.put('/api/care-trail', express.json({ limit: '15mb' }), handleSaveCareTrail);
 
+  // 0b. Anatomy Atlas persistent configuration API (calibrated pin coordinates + optional custom NIH BioArt/OpenStax plates)
+  const ANATOMY_ATLAS_STATE_FILE = path.resolve(__dirname, 'anatomy-atlas-state.json');
+  const ANATOMY_IMAGE_SLOTS = [
+    'body',
+    'skin',
+    'lesions',
+    'lymphSystem',
+    'lymphNode',
+    'respiratory',
+  ] as const;
+  const ANATOMY_REGION_IDS = [
+    'snc',
+    'ocular',
+    'cervical',
+    'respiratorio',
+    'axilar',
+    'tegumento',
+    'inguinal',
+    'anogenital',
+  ] as const;
+
+  interface AnatomyAtlasPersistedState {
+    bodyPositions: Record<string, { left: number; top: number }>;
+    customImages: Record<string, string>;
+    updatedAt: string;
+  }
+
+  const readAnatomyAtlasState = (): AnatomyAtlasPersistedState => {
+    try {
+      if (fs.existsSync(ANATOMY_ATLAS_STATE_FILE)) {
+        const raw = fs.readFileSync(ANATOMY_ATLAS_STATE_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<AnatomyAtlasPersistedState>;
+        return {
+          bodyPositions: parsed.bodyPositions ?? {},
+          customImages: parsed.customImages ?? {},
+          updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fallback to empty overrides (built-in defaults)
+    }
+    return { bodyPositions: {}, customImages: {}, updatedAt: new Date().toISOString() };
+  };
+
+  app.get('/api/anatomy-atlas', (_req: Request, res: Response) => {
+    const state = readAnatomyAtlasState();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json(state);
+  });
+
+  const handleSaveAnatomyAtlas = async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Partial<AnatomyAtlasPersistedState> & { idToken?: string };
+    const headerToken =
+      typeof req.headers['x-admin-token'] === 'string'
+        ? req.headers['x-admin-token'].trim()
+        : undefined;
+    const authHeader =
+      typeof req.headers.authorization === 'string' &&
+      req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : undefined;
+    const token = headerToken || body.idToken || authHeader;
+
+    const authCheck = await verifyAdminIdToken(token);
+    if (!authCheck.ok) {
+      res.status(403).json({
+        error:
+          authCheck.reason ??
+          'Apenas a administradora (carolinavitaliano1@gmail.com) pode salvar alterações no Atlas de Anatomia.',
+      });
+      return;
+    }
+
+    const current = readAnatomyAtlasState();
+    const nextPositions: Record<string, { left: number; top: number }> = {
+      ...current.bodyPositions,
+    };
+
+    if (body.bodyPositions && typeof body.bodyPositions === 'object') {
+      for (const regionId of ANATOMY_REGION_IDS) {
+        if (Object.prototype.hasOwnProperty.call(body.bodyPositions, regionId)) {
+          const item = body.bodyPositions[regionId];
+          if (
+            item &&
+            typeof item.left === 'number' &&
+            typeof item.top === 'number' &&
+            Number.isFinite(item.left) &&
+            Number.isFinite(item.top)
+          ) {
+            nextPositions[regionId] = {
+              left: Math.min(98, Math.max(2, Number(item.left.toFixed(1)))),
+              top: Math.min(98, Math.max(2, Number(item.top.toFixed(1)))),
+            };
+          }
+        }
+      }
+    }
+
+    const nextImages: Record<string, string> = { ...current.customImages };
+    if (body.customImages && typeof body.customImages === 'object') {
+      for (const slot of ANATOMY_IMAGE_SLOTS) {
+        if (Object.prototype.hasOwnProperty.call(body.customImages, slot)) {
+          const val = body.customImages[slot];
+          if (typeof val === 'string' && val.startsWith('data:image/')) {
+            nextImages[slot] = val;
+          } else if (!val) {
+            delete nextImages[slot];
+          }
+        }
+      }
+    }
+
+    const nextState: AnatomyAtlasPersistedState = {
+      bodyPositions: nextPositions,
+      customImages: nextImages,
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      fs.writeFileSync(ANATOMY_ATLAS_STATE_FILE, JSON.stringify(nextState, null, 2), 'utf8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(nextState);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erro ao gravar alterações do Atlas no servidor.';
+      res.status(500).json({ error: message });
+    }
+  };
+
+  app.post('/api/anatomy-atlas', express.json({ limit: '20mb' }), handleSaveAnatomyAtlas);
+  app.put('/api/anatomy-atlas', express.json({ limit: '20mb' }), handleSaveAnatomyAtlas);
+
   // 1. Live official WHO / OWID Mpox Surveillance JSON API
   app.get('/api/mpox-live', async (req: Request, res: Response) => {
     try {
